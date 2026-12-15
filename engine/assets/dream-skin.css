@@ -1,0 +1,1975 @@
+/* Codex DreamSkin SSOT — Codex Native+ (Native · Calm · Focused · Refined)
+ *
+ * 架构红线：
+ * 1. 页面与开关双门禁：全部原生变量桥接、主表面透明化、对话/功能页排版与壁纸底图均严格限定在
+ *    `html[data-dream-skin="active"][data-dream-wallpaper="on"]:is([data-dream-surface="workspace"], [data-dream-surface="dots"], [data-dream-surface="feature"])`，
+ *    确保壁纸关闭态与受保护页面（Settings / 未知未来页，data-dream-surface="protected"）100% 保持原生外观。
+ * 2. 自作用域 Design Tokens（--cdx-ds-*）：全部工具栏、溢出菜单、壁纸设置浮层与模型选择器扩展令牌隔离在自有宿主
+ *    （.codex-ds-toolbar / .codex-ds-overlay / #codex-model-picker-extension），绝不污染 :root 或原生变量，
+ *    且在壁纸 ON/OFF、日/夜双态下保持一致锐利；浮层层级 z-index: 48 严格低于 Codex 原生弹窗/Radix z-50。
+ * 3. 官方动效零覆写（officialMotionOverrideCount === 0）：全文件零全局动效禁用，所有 transition/transform
+ *    与 prefers-reduced-motion 仅作用域于 .codex-ds-* / #codex-dream-* / .cmpe-* 自有控件；零大面积 backdrop-filter。
+ */
+
+/* ==========================================================================
+   1. 壁纸激活态皮肤令牌与 Codex 原生变量桥接（Workspace / Dots / Feature + Wallpaper ON）
+   ========================================================================== */
+
+html[data-dream-skin="active"][data-dream-wallpaper="on"]:is([data-dream-surface="workspace"], [data-dream-surface="dots"], [data-dream-surface="feature"]) {
+  /* 圆角与基础表面（Codex Native+ 夜间基准：Obsidian Slate） */
+  --ds-radius-xs: 5px;
+  --ds-radius-sm: 6px;
+  --ds-radius-md: 8px;
+  --ds-radius-lg: 12px;
+  --ds-radius-xl: 14px;
+  --ds-radius-pill: 999px;
+
+  --ds-surface-recessed: #121417;
+  --ds-surface-canvas: var(--ds-bg, #15171b);
+  --ds-surface-panel: var(--ds-panel, #1b1d22);
+  --ds-surface-control: var(--ds-panel-2, #24272e);
+  --ds-surface-elevated: #2d313a;
+  --ds-sidebar-bg: rgb(24 27 32 / .88);
+
+  /* 三级中性墨色体系 */
+  --ds-text-primary: var(--ds-text, #f3f5f8);
+  --ds-text-secondary: var(--ds-muted, #a6b0bd);
+  --ds-text-tertiary: #808996;
+
+  /* 发丝线体系（1px alpha） */
+  --ds-border-subtle: rgb(243 245 248 / .07);
+  --ds-border-default: rgb(243 245 248 / .12);
+  --ds-border-strong: rgb(243 245 248 / .22);
+
+  /* 交互与语义态（OpenAI Cobalt 强调色 + 中性墨阶） */
+  --ds-hover-subtle: rgb(243 245 248 / .055);
+  --ds-native-hover: rgb(243 245 248 / .085);
+  --ds-native-active: rgb(243 245 248 / .13);
+  --ds-native-selected: #253145;
+  --ds-accent-soft: rgb(91 157 255 / .16);
+  --ds-border-accent: rgb(91 157 255 / .44);
+
+  /* 顶栏与细滚动条 */
+  --ds-titlebar-text: #eef1f5;
+  --ds-titlebar-hover: rgb(243 245 248 / .10);
+  --ds-titlebar-active: rgb(243 245 248 / .16);
+  --ds-scrollbar-thumb: rgb(243 245 248 / .16);
+  --ds-scrollbar-thumb-hover: rgb(243 245 248 / .28);
+
+  /* 浮层双环投影（零模糊滤镜） */
+  --ds-shadow-surface: 0 4px 16px -4px rgb(0 0 0 / .44), inset 0 1px 0 rgb(255 255 255 / .05);
+  --ds-shadow-popover: 0 0 0 1px rgb(0 0 0 / .62), 0 14px 36px -6px rgb(0 0 0 / .62), 0 4px 12px -2px rgb(0 0 0 / .40), inset 0 1px 0 rgb(255 255 255 / .07);
+  --ds-native-shadow: var(--ds-shadow-popover);
+
+  /* 局部半透明阅读表面（JS applyTheme/applyWallpaperSettings 预计算覆盖） */
+  --ds-control-bg: rgb(36 39 46 / .90);
+  --ds-surface-card: rgb(27 29 34 / .80);
+  --ds-feature-card-bg: rgb(29 32 38 / .82);
+  --ds-primary-soft: rgb(36 39 46 / .86);
+  --ds-callout-bg: rgb(36 39 46 / .84);
+  --ds-composer-bg: rgb(34 37 43 / .92);
+  --ds-composer-rail-bg: rgb(36 39 46 / .86);
+  --ds-dots-composer-bg: rgb(37 41 48 / .90);
+  --ds-dots-assistant-bg: rgb(31 35 41 / .88);
+  --ds-user-bubble-bg: rgb(36 39 46 / .84);
+  --ds-code-surface-bg: rgb(36 39 46 / .90);
+  --ds-inline-code-bg: rgb(45 49 58 / .84);
+  --ds-thread-text-secondary: #dfe4eb;
+  --ds-thread-text-tertiary: #bcc4cf;
+
+  /* 微距字缘衬托（<=6px 紧距轻晕） */
+  --ds-prose-shadow: 0 1px 2px rgb(10 12 16 / .64);
+
+  /* 顶部单层羽化与 4 段阅读底纱回退（进入单层 staticArtComposite） */
+  --ds-topbar-feather: linear-gradient(180deg, rgb(21 23 27 / .67) 0%, rgb(21 23 27 / .34) 42px, transparent 112px);
+  --ds-reading-gradient: linear-gradient(90deg, rgb(27 29 34 / .44) 0%, rgb(27 29 34 / .36) 46%, rgb(27 29 34 / .22) 74%, rgb(27 29 34 / .08) 100%);
+
+  /* Codex 原生变量精准桥接 */
+  --app-color-background-surface: var(--ds-surface-panel) !important;
+  --app-color-background-surface-under: var(--ds-surface-canvas) !important;
+  --app-color-background-elevated-primary: var(--ds-surface-control) !important;
+  --app-color-background-shell: var(--ds-surface-canvas) !important;
+  --app-color-background-control: var(--ds-control-bg) !important;
+  --app-color-text-foreground: var(--ds-text-primary) !important;
+  --app-color-text-foreground-secondary: var(--ds-text-secondary) !important;
+  --app-color-text-foreground-tertiary: var(--ds-text-tertiary) !important;
+  --app-color-border: var(--ds-border-subtle) !important;
+  --app-color-border-heavy: var(--ds-border-default) !important;
+  --color-surface: var(--ds-surface-panel) !important;
+  --color-surface-secondary: var(--ds-surface-canvas) !important;
+  --color-surface-tertiary: var(--ds-surface-control) !important;
+  --color-surface-elevated: var(--ds-surface-control) !important;
+  --color-surface-card: var(--ds-surface-card) !important;
+  --color-surface-canvas: var(--ds-surface-canvas) !important;
+  --color-background-control-opaque: var(--ds-surface-control) !important;
+  --color-background-composer-surface: var(--ds-composer-bg) !important;
+  --color-background-composer-action-bar: var(--ds-composer-rail-bg) !important;
+  --color-background-panel: var(--ds-surface-panel) !important;
+  --color-background-primary-soft: var(--ds-primary-soft) !important;
+  --color-background-callout-surface: var(--ds-callout-bg) !important;
+  --color-token-main-surface-primary: var(--ds-surface-panel) !important;
+  --color-token-side-bar-background: var(--ds-surface-canvas) !important;
+  --color-text: var(--ds-text-primary) !important;
+  --color-text-prose: var(--ds-text-primary) !important;
+  --color-text-secondary: var(--ds-text-secondary) !important;
+  --color-text-tertiary: var(--ds-text-tertiary) !important;
+  --color-border: var(--ds-border-subtle) !important;
+  --codex-theme-accent-color: var(--ds-green) !important;
+  --codex-theme-accent-text: var(--ds-green) !important;
+  --codex-theme-accent-icon: var(--ds-green) !important;
+
+  color-scheme: dark !important;
+}
+
+html[data-dream-skin="active"][data-dream-wallpaper="on"][data-dream-surface="feature"] {
+  --color-surface: var(--ds-feature-card-bg) !important;
+  --app-color-background-surface: var(--ds-feature-card-bg) !important;
+}
+
+/* 日间基准（Codex Native+ · Calm Mint-Paper） */
+html[data-dream-skin="active"][data-dream-wallpaper="on"][data-dream-shell="light"]:is([data-dream-surface="workspace"], [data-dream-surface="dots"], [data-dream-surface="feature"]) {
+  --ds-surface-recessed: #e8eeed;
+  --ds-surface-control: #edf2f1;
+  --ds-surface-elevated: #ffffff;
+  --ds-sidebar-bg: rgb(244 248 247 / .90);
+  --ds-text-tertiary: #4b5c6e;
+
+  --ds-border-subtle: rgb(39 57 79 / .085);
+  --ds-border-default: rgb(39 57 79 / .14);
+  --ds-border-strong: rgb(39 57 79 / .24);
+
+  --ds-hover-subtle: rgb(39 57 79 / .045);
+  --ds-native-hover: rgb(39 57 79 / .07);
+  --ds-native-active: rgb(39 57 79 / .11);
+  --ds-native-selected: #e6eef9;
+  --ds-accent-soft: rgb(44 103 197 / .11);
+  --ds-border-accent: rgb(44 103 197 / .34);
+
+  --ds-titlebar-text: #1f2b38;
+  --ds-titlebar-hover: rgb(39 57 79 / .075);
+  --ds-titlebar-active: rgb(39 57 79 / .12);
+  --ds-scrollbar-thumb: rgb(39 57 79 / .17);
+  --ds-scrollbar-thumb-hover: rgb(39 57 79 / .29);
+
+  --ds-shadow-surface: 0 2px 10px -2px rgb(31 43 56 / .08), 0 1px 2px rgb(31 43 56 / .04);
+  --ds-shadow-popover: 0 0 0 1px rgb(31 43 56 / .08), 0 12px 28px -6px rgb(31 43 56 / .14), 0 3px 8px -2px rgb(31 43 56 / .07);
+  --ds-native-shadow: var(--ds-shadow-popover);
+
+  --ds-control-bg: rgb(237 242 241 / .90);
+  --ds-surface-card: rgb(250 252 252 / .82);
+  --ds-feature-card-bg: rgb(255 255 255 / .88);
+  --ds-primary-soft: rgb(237 242 241 / .86);
+  --ds-callout-bg: rgb(237 242 241 / .84);
+  --ds-composer-bg: rgb(255 255 255 / .98);
+  --ds-composer-rail-bg: rgb(237 242 241 / .95);
+  --ds-dots-composer-bg: rgb(244 248 248 / .92);
+  --ds-dots-assistant-bg: rgb(255 255 255 / .88);
+  --ds-user-bubble-bg: rgb(250 252 252 / .88);
+  --ds-code-surface-bg: rgb(237 242 241 / .92);
+  --ds-inline-code-bg: rgb(237 242 241 / .80);
+  --ds-thread-text-secondary: #334354;
+  --ds-thread-text-tertiary: #526275;
+
+  --ds-prose-shadow: 0 1px 2px rgb(255 255 255 / .60);
+  --ds-topbar-feather: linear-gradient(180deg, rgb(248 251 251 / .72) 0%, rgb(248 251 251 / .30) 42px, transparent 112px);
+  --ds-reading-gradient: linear-gradient(90deg, rgb(248 251 251 / .46) 0%, rgb(248 251 251 / .38) 46%, rgb(248 251 251 / .24) 74%, rgb(248 251 251 / .09) 100%);
+
+  color-scheme: light !important;
+}
+
+/* 显式底纱极性同步翻转字缘微晕；关闭字体发光恒定胜出 */
+html[data-dream-skin="active"][data-dream-wallpaper="on"][data-dream-mask-tone="dark"]:is([data-dream-surface="workspace"], [data-dream-surface="dots"], [data-dream-surface="feature"]) {
+  --ds-prose-shadow: 0 1px 2px rgb(10 12 16 / .64);
+}
+html[data-dream-skin="active"][data-dream-wallpaper="on"][data-dream-mask-tone="light"]:is([data-dream-surface="workspace"], [data-dream-surface="dots"], [data-dream-surface="feature"]) {
+  --ds-prose-shadow: 0 1px 2px rgb(255 255 255 / .60);
+}
+html[data-dream-skin="active"][data-dream-wallpaper="on"][data-dream-text-glow="off"]:is([data-dream-surface="workspace"], [data-dream-surface="dots"], [data-dream-surface="feature"]) {
+  --ds-prose-shadow: none;
+}
+
+/* 消除官方 Codex 26.1120 文件路径 Breadcrumb 在 125%/150% DPI 下的 float32 亚像素振荡（不可见测量行 2px 余量） */
+html[data-dream-skin="active"] nav.grid > div[aria-hidden="true"].invisible.h-0.w-max.col-start-1.row-start-1 {
+  padding-inline-start: 2px;
+}
+
+/* ==========================================================================
+   2. 全表面结构层（共享框架 + Workspace / Dots / Feature 专项表面适配）
+   ========================================================================== */
+
+/* 侧边栏通透可读（零底部硬亮边块），极细发丝线衔接主内容 */
+html[data-dream-skin="active"][data-dream-wallpaper="on"]:is([data-dream-surface="workspace"], [data-dream-surface="dots"], [data-dream-surface="feature"]) :is([data-ds-part="sidebar"], aside.app-shell-left-panel) {
+  background: var(--ds-sidebar-bg, var(--ds-surface-canvas)) !important;
+  border-inline-end: 1px solid var(--ds-border-subtle) !important;
+  box-shadow: none !important;
+  backdrop-filter: none !important;
+}
+html[data-dream-skin="active"][data-dream-wallpaper="on"]:is([data-dream-surface="workspace"], [data-dream-surface="dots"], [data-dream-surface="feature"]) :is([data-ds-part="header"], header.app-header-tint, header[data-app-shell-titlebar]) {
+  background: transparent !important;
+  backdrop-filter: none !important;
+}
+html[data-dream-skin="active"][data-dream-wallpaper="on"]:is([data-dream-surface="workspace"], [data-dream-surface="dots"], [data-dream-surface="feature"]) [data-app-shell-application-menu-bar] [data-app-shell-main-surface] {
+  border-radius: 0 !important;
+}
+
+/* 原生应用程序菜单项与顶栏按钮在壁纸底图上保持清晰对比度（绝不波及 .codex-ds-* 自定义工具栏） */
+html[data-dream-skin="active"][data-dream-wallpaper="on"]:is([data-dream-surface="workspace"], [data-dream-surface="dots"], [data-dream-surface="feature"]) :is([role="menubar"] [role="menuitem"], header[data-app-shell-titlebar] button:not(.codex-ds-btn), [data-app-shell-application-menu-bar] > div > button:not(.codex-ds-btn)) {
+  color: var(--ds-titlebar-text) !important;
+  text-shadow: var(--ds-prose-shadow);
+}
+html[data-dream-skin="active"][data-dream-wallpaper="on"]:is([data-dream-surface="workspace"], [data-dream-surface="dots"], [data-dream-surface="feature"]) [role="menubar"] [role="menuitem"]:is(:hover, [aria-expanded="true"]) {
+  background-color: var(--ds-titlebar-hover) !important;
+}
+
+/* 主区背板与窗口外壳透明，让单层壁纸无缝延伸至 Workspace / Dots / Feature 全部页面（Settings 严格不命中） */
+html[data-dream-skin="active"][data-dream-wallpaper="on"]:is([data-dream-surface="workspace"], [data-dream-surface="dots"], [data-dream-surface="feature"]) :is([data-ds-part="main"], [data-app-shell-main-surface], [data-app-shell-surface-backing], [data-app-shell-frame]) {
+  background: transparent !important;
+  background-color: transparent !important;
+  background-image: none !important;
+}
+
+/* 2A. Home/Chat 工作区输入栏（零 :has() 热选择器开销：直接按原生布局属性匹配） */
+html[data-dream-skin="active"][data-dream-wallpaper="on"][data-dream-surface="workspace"] :is([data-composer-layout="multiline"], [data-ds-part="composer"], [class*="ComposerLayoutRoot-"], [class*="_ComposerLayoutRoot_"], .composer-surface-chrome) {
+  background: transparent !important;
+  backdrop-filter: none !important;
+}
+html[data-dream-skin="active"][data-dream-wallpaper="on"][data-dream-surface="workspace"] :is([data-composer-body], [class*="ComposerLayoutBody-"], [class*="_ComposerLayoutBody_"]) {
+  background: var(--ds-composer-bg) !important;
+  border: 1px solid var(--ds-border-default) !important;
+  box-shadow: var(--ds-shadow-surface);
+  backdrop-filter: none !important;
+}
+html[data-dream-skin="active"][data-dream-wallpaper="on"][data-dream-surface="workspace"] :is([data-composer-body], [class*="ComposerLayoutBody-"], [class*="_ComposerLayoutBody_"]):focus-within {
+  border-color: var(--ds-border-strong) !important;
+}
+html[data-dream-skin="active"][data-dream-wallpaper="on"][data-dream-surface="workspace"] :is([data-composer-utility-rail], [class*="background-composer-action-bar"]) {
+  background-color: var(--ds-composer-rail-bg) !important;
+  border-bottom: 1px solid var(--ds-border-subtle);
+}
+html[data-dream-skin="active"][data-dream-wallpaper="on"][data-dream-surface="workspace"] [data-thread-scroll-footer] > [data-thread-composer-backdrop] > div:first-child:not([data-composer-layout]):not([class*="ComposerLayoutRoot-"]) {
+  background-color: rgb(255 255 255 / .97) !important;
+  border-color: var(--ds-border-default) !important;
+}
+html[data-dream-skin="active"][data-dream-wallpaper="on"][data-dream-shell="dark"][data-dream-surface="workspace"] [data-thread-scroll-footer] > [data-thread-composer-backdrop] > div:first-child:not([data-composer-layout]):not([class*="ComposerLayoutRoot-"]) {
+  background-color: rgb(25 28 34 / .95) !important;
+}
+html[data-dream-skin="active"][data-dream-wallpaper="on"][data-dream-shell="light"][data-dream-surface="workspace"] [data-thread-scroll-footer] .text-codex-git-added {
+  color: #0e7a3d !important;
+  font-weight: 600;
+}
+html[data-dream-skin="active"][data-dream-wallpaper="on"][data-dream-shell="light"][data-dream-surface="workspace"] [data-thread-scroll-footer] .text-codex-git-deleted {
+  color: #b91c1c !important;
+  font-weight: 600;
+}
+html[data-dream-skin="active"][data-dream-wallpaper="on"][data-dream-shell="dark"][data-dream-surface="workspace"] [data-thread-scroll-footer] .text-codex-git-added {
+  color: #4ade80 !important;
+}
+html[data-dream-skin="active"][data-dream-wallpaper="on"][data-dream-shell="dark"][data-dream-surface="workspace"] [data-thread-scroll-footer] .text-codex-git-deleted {
+  color: #fb7185 !important;
+}
+
+/* 2B. Dots 页面（沈知棠：清除 y=90 实色断层，保留 orbit 人物与资料卡，气泡/胶囊输入高可读） */
+html[data-dream-skin="active"][data-dream-wallpaper="on"][data-dream-surface="dots"] :is(.messaging-root, .messaging-root :is(.thread-pane, .messages-scroll, [data-role="messages-scroll"])) {
+  background: transparent !important;
+  background-color: transparent !important;
+  background-image: none !important;
+  box-shadow: none !important;
+}
+html[data-dream-skin="active"][data-dream-wallpaper="on"][data-dream-surface="dots"] [data-app-shell-active-page="true"] .messaging-root .message-row:not(.self) .message-bubble {
+  background: var(--ds-dots-assistant-bg) !important;
+  color: var(--ds-text-primary) !important;
+  border: 1px solid var(--ds-border-subtle) !important;
+  box-shadow: none;
+  text-shadow: none;
+}
+html[data-dream-skin="active"][data-dream-wallpaper="on"][data-dream-surface="dots"] [data-app-shell-active-page="true"] .messaging-root .message-row.self .message-bubble {
+  background-color: var(--ds-native-selected) !important;
+  color: var(--ds-text-primary) !important;
+  border-color: var(--ds-border-accent);
+  box-shadow: none;
+  text-shadow: none;
+}
+html[data-dream-skin="active"][data-dream-wallpaper="on"][data-dream-surface="dots"] [data-app-shell-active-page="true"] .messaging-root [class*="receipt-"] span {
+  background: rgb(250 252 252 / .86);
+  color: #364152;
+  border-radius: 9999px;
+  padding: 1px 8px;
+  box-shadow: 0 1px 2px rgb(15 23 42 / .06);
+}
+html[data-dream-skin="active"][data-dream-wallpaper="on"][data-dream-shell="dark"][data-dream-surface="dots"] [data-app-shell-active-page="true"] .messaging-root [class*="receipt-"] span {
+  background: rgb(22 25 32 / .82);
+  color: #cfd6e2;
+}
+html[data-dream-skin="active"][data-dream-wallpaper="on"][data-dream-surface="dots"] [data-app-shell-active-page="true"] .messaging-root [class*="resource-card"] {
+  background: var(--ds-dots-assistant-bg) !important;
+  color: var(--ds-text-primary) !important;
+  border: 1px solid var(--ds-border-subtle) !important;
+  box-shadow: var(--ds-shadow-surface);
+}
+/* Dots 顶部锚定底纱与底部 transcript backdrop 各自绘制一层原生表面。
+   让颜色在边界归零，保留原生滚动遮罩、渐隐元素及其时序。 */
+html[data-dream-skin="active"][data-dream-wallpaper="on"][data-dream-surface="dots"] [aria-hidden="true"].pointer-events-none[class*="var(--app-shell-content-fade,"][class*="anchor-size(width)"] {
+  --app-shell-content-fade: linear-gradient(to bottom, transparent, color-mix(in srgb, var(--ds-surface-canvas) 18%, transparent) 26%, transparent 95%) !important;
+}
+html[data-dream-skin="active"][data-dream-wallpaper="on"][data-dream-surface="dots"] [data-app-shell-active-page="true"] .messaging-root [class*="transcriptBackdrop-"] > .pointer-events-none[class*="background-"][class*="combined-"] {
+  background-image: linear-gradient(to bottom, transparent, color-mix(in srgb, var(--ds-surface-canvas) 24%, transparent) 67%, transparent) !important;
+}
+html[data-dream-skin="active"][data-dream-wallpaper="on"][data-dream-surface="dots"] [data-app-shell-active-page="true"] .messaging-root .composer-wrap:not([data-has-composer-surface]) {
+  border-bottom-color: transparent !important;
+}
+
+/* root 和 body 都带 single-line，只有 root 持有表面样式。沿用原生边框和焦点。 */
+html[data-dream-skin="active"][data-dream-wallpaper="on"][data-dream-surface="dots"] [data-app-shell-active-page="true"] [data-composer-layout="single-line"][data-composer-surface-variant] {
+  background-color: var(--ds-dots-composer-bg) !important;
+}
+html[data-dream-skin="active"][data-dream-wallpaper="on"][data-dream-surface="dots"] [data-app-shell-active-page="true"] [data-composer-layout="single-line"] [contenteditable="true"] {
+  color: var(--ds-text-primary) !important;
+}
+
+/* 2C. Feature 页面（资料空间 / 站点 / 定时任务 / 插件 / 探索 / 代码审查） */
+html[data-dream-skin="active"][data-dream-wallpaper="on"][data-dream-surface="feature"] [data-app-shell-active-page="true"] :is([data-new-slate-layout="true"], [data-space-browse="true"], [data-scheduled-tasks-main], [data-codex-history-swipe-page="true"]) {
+  background: transparent !important;
+  background-color: transparent !important;
+  background-image: none !important;
+}
+html[data-dream-skin="active"][data-dream-wallpaper="on"][data-dream-surface="feature"] [data-app-shell-active-page="true"] [data-new-slate-layout="true"] [data-sticky="true"] {
+  background: rgb(250 252 252 / .82) !important;
+  border-bottom: 1px solid var(--ds-border-subtle);
+}
+html[data-dream-skin="active"][data-dream-wallpaper="on"][data-dream-shell="dark"][data-dream-surface="feature"] [data-app-shell-active-page="true"] [data-new-slate-layout="true"] [data-sticky="true"] {
+  background: rgb(25 28 34 / .82) !important;
+}
+html[data-dream-skin="active"][data-dream-wallpaper="on"][data-dream-surface="feature"] [data-app-shell-active-page="true"] :is([data-automation-card], [data-discover="true"] .bg-surface, [class*="skills-grid"] .rounded-2xl.border, [data-space-browse="true"] [class*="rounded-"]:not(button):not([role="button"]):not(input)) {
+  background-color: var(--ds-feature-card-bg) !important;
+  border-color: var(--ds-border-subtle) !important;
+  box-shadow: var(--ds-shadow-surface);
+  text-shadow: none;
+}
+
+/* 聊天滚动区透明与顶部/底部实色渐隐带清理 */
+html[data-dream-skin="active"][data-dream-wallpaper="on"][data-dream-surface="workspace"] .thread-scroll-container {
+  background-image: none !important;
+  background-color: transparent !important;
+  --color-text-secondary: var(--ds-thread-text-secondary) !important;
+  --color-text-tertiary: var(--ds-thread-text-tertiary) !important;
+  text-shadow: var(--ds-prose-shadow);
+}
+html[data-dream-skin="active"][data-dream-wallpaper="on"]:is([data-dream-surface="workspace"], [data-dream-surface="dots"], [data-dream-surface="feature"]) [data-app-shell-main-surface] :is([data-thread-scroll-footer], [data-ds-part="composer-footer"]),
+html[data-dream-skin="active"][data-dream-wallpaper="on"]:is([data-dream-surface="workspace"], [data-dream-surface="dots"], [data-dream-surface="feature"]) [data-thread-scroll-footer] > [data-thread-composer-backdrop] {
+  background: transparent !important;
+  background-color: transparent !important;
+  background-image: none !important;
+}
+html[data-dream-skin="active"][data-dream-wallpaper="on"]:is([data-dream-surface="workspace"], [data-dream-surface="dots"], [data-dream-surface="feature"]) :is([data-thread-scroll-footer], [data-ds-part="composer-footer"])::before,
+html[data-dream-skin="active"][data-dream-wallpaper="on"]:is([data-dream-surface="workspace"], [data-dream-surface="dots"], [data-dream-surface="feature"]) :is([data-thread-scroll-footer], [data-ds-part="composer-footer"])::after {
+  background: transparent !important;
+  background-image: none !important;
+}
+html[data-dream-skin="active"][data-dream-wallpaper="on"]:is([data-dream-surface="workspace"], [data-dream-surface="dots"], [data-dream-surface="feature"]) [data-app-shell-main-surface] :is(.app-shell-main-content-top-fade, [class*="_MainContentTopFade_"], [class*="MainContentTopFade-"]) {
+  background: transparent !important;
+  background-image: none !important;
+}
+
+/* 普通聊天的壳层和 viewer header 各有独立的原生渐变，颜色在接缝处归零。 */
+html[data-dream-skin="active"][data-dream-wallpaper="on"][data-dream-page="chat"] [aria-hidden="true"].pointer-events-none[class*="var(--app-shell-content-fade,"]:is([class*="--app-shell-content-fade-height,"], [class*="h-[calc(100%+var(--spacing)*6)]"]) {
+  --app-shell-content-fade: linear-gradient(to bottom, transparent, color-mix(in srgb, var(--ds-surface-canvas) 16%, transparent) 30%, transparent 95%) !important;
+}
+
+/* 原生无框流体阅读排版：正文与首页不套框，气泡与代码块发丝线托底 */
+html[data-dream-skin="active"][data-dream-wallpaper="on"][data-dream-surface="workspace"] .thread-scroll-container :is([data-local-conversation-final-assistant], [data-message-author-role="assistant"], [class*="_markdown"]) {
+  background: transparent !important;
+  border: 0 !important;
+  color: var(--ds-card-text, var(--ds-text-primary)) !important;
+  text-shadow: var(--ds-prose-shadow);
+}
+html[data-dream-skin="active"][data-dream-wallpaper="on"][data-dream-page="home"] [data-ds-part="home-hero"] {
+  color: var(--ds-card-text, var(--ds-text-primary)) !important;
+  text-shadow: var(--ds-prose-shadow);
+}
+html[data-dream-skin="active"][data-dream-wallpaper="on"][data-dream-surface="workspace"] :is([data-user-message-bubble], .bg-user-message, [data-local-conversation-user-anchor] [class*="rounded-2xl"][class*="text-start"]) {
+  background-color: var(--ds-user-bubble-bg) !important;
+  border: 1px solid var(--ds-border-subtle) !important;
+  box-shadow: var(--ds-shadow-surface);
+  color: var(--ds-card-text, var(--ds-text-primary)) !important;
+  text-shadow: none;
+}
+html[data-dream-skin="active"][data-dream-wallpaper="on"][data-dream-surface="workspace"] :is([data-user-message-bubble], .bg-user-message) [class*="_markdown"] {
+  text-shadow: none;
+}
+html[data-dream-skin="active"][data-dream-wallpaper="on"][data-dream-surface="workspace"] :is([class*="CodeSurface-"], [class*="_CodeSurface_"], .thread-scroll-container [class*="_markdown"] pre:not([class*="CodeSurface-"] pre)) {
+  background-color: var(--ds-code-surface-bg) !important;
+  border: 1px solid var(--ds-border-default) !important;
+  color: var(--ds-text-primary) !important;
+  text-shadow: none;
+}
+html[data-dream-skin="active"][data-dream-wallpaper="on"][data-dream-surface="workspace"] .thread-scroll-container :not(pre) > code {
+  background-color: var(--ds-inline-code-bg) !important;
+  border: 1px solid var(--ds-border-subtle) !important;
+  border-radius: var(--ds-radius-xs);
+  color: var(--ds-text-primary) !important;
+  text-shadow: none;
+}
+html[data-dream-skin="active"][data-dream-wallpaper="on"][data-dream-surface="workspace"] .thread-scroll-container blockquote {
+  background: transparent !important;
+  border: 0 !important;
+  border-inline-start: 2.5px solid var(--ds-green) !important;
+  border-radius: 0 !important;
+  color: var(--ds-card-text, var(--ds-text-primary)) !important;
+}
+html[data-dream-skin="active"][data-dream-wallpaper="on"][data-dream-surface="workspace"] .thread-scroll-container :is(table, th, td) {
+  background: transparent !important;
+  border-color: var(--ds-border-subtle);
+}
+html[data-dream-skin="active"][data-dream-wallpaper="on"]:is([data-dream-surface="workspace"], [data-dream-surface="dots"], [data-dream-surface="feature"]) [data-thread-find-target] {
+  --color-codex-description: var(--ds-text-secondary) !important;
+}
+html[data-dream-skin="active"][data-dream-wallpaper="on"]:is([data-dream-surface="workspace"], [data-dream-surface="dots"], [data-dream-surface="feature"]) [data-app-shell-main-surface] [class~="text-text-tertiary/90"] {
+  color: var(--ds-text-secondary) !important;
+}
+
+/* 浮层只调表面颜色，保留原生滤镜及其过渡。 */
+html[data-dream-skin="active"][data-dream-wallpaper="on"]:is([data-dream-surface="workspace"], [data-dream-surface="dots"], [data-dream-surface="feature"]) :is([role="menu"], [data-ds-part="dialog"]):not([data-cmpe-card]):not([data-orbit-profile="true"]):not(.codex-ds-popover):not(.codex-ds-overflow-menu) {
+  background-color: var(--ds-surface-panel) !important;
+  border-color: var(--ds-border-default) !important;
+  color: var(--ds-text-primary);
+  box-shadow: var(--ds-shadow-popover);
+}
+
+/* 克制细滚动条 */
+html[data-dream-skin="active"][data-dream-wallpaper="on"]:is([data-dream-surface="workspace"], [data-dream-surface="dots"], [data-dream-surface="feature"]) :is(.thread-scroll-container, .messages-scroll, [data-new-slate-layout="true"], aside.app-shell-left-panel) {
+  scrollbar-width: thin;
+  scrollbar-color: var(--ds-scrollbar-thumb) transparent;
+}
+html[data-dream-skin="active"][data-dream-wallpaper="on"]:is([data-dream-surface="workspace"], [data-dream-surface="dots"], [data-dream-surface="feature"]) :is(.thread-scroll-container, .messages-scroll, [data-new-slate-layout="true"], aside.app-shell-left-panel)::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+html[data-dream-skin="active"][data-dream-wallpaper="on"]:is([data-dream-surface="workspace"], [data-dream-surface="dots"], [data-dream-surface="feature"]) :is(.thread-scroll-container, .messages-scroll, [data-new-slate-layout="true"], aside.app-shell-left-panel)::-webkit-scrollbar-track {
+  background: transparent;
+}
+html[data-dream-skin="active"][data-dream-wallpaper="on"]:is([data-dream-surface="workspace"], [data-dream-surface="dots"], [data-dream-surface="feature"]) :is(.thread-scroll-container, .messages-scroll, [data-new-slate-layout="true"], aside.app-shell-left-panel)::-webkit-scrollbar-thumb {
+  background: var(--ds-scrollbar-thumb);
+  border-radius: var(--ds-radius-pill);
+}
+html[data-dream-skin="active"][data-dream-wallpaper="on"]:is([data-dream-surface="workspace"], [data-dream-surface="dots"], [data-dream-surface="feature"]) :is(.thread-scroll-container, .messages-scroll, [data-new-slate-layout="true"], aside.app-shell-left-panel)::-webkit-scrollbar-thumb:hover {
+  background: var(--ds-scrollbar-thumb-hover);
+}
+
+/* ==========================================================================
+   3. 单层壁纸画布（GPU 隔离合成层 staticArtComposite）与 OFF / 受保护页面彻底隐匿
+   ========================================================================== */
+
+html[data-dream-skin="active"][data-dream-wallpaper="on"]:is([data-dream-surface="workspace"], [data-dream-surface="dots"], [data-dream-surface="feature"]) #dream-skin-wallpaper-layer {
+  position: fixed;
+  inset: -1px;
+  z-index: -1;
+  pointer-events: none;
+  background-image: var(--dream-skin-art);
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+}
+html[data-dream-skin="active"][data-dream-wallpaper="on"]:is([data-dream-surface="workspace"], [data-dream-surface="dots"], [data-dream-surface="feature"]) #dream-skin-video-bg {
+  position: fixed;
+  inset: -1px;
+  width: calc(100% + 2px);
+  height: calc(100% + 2px);
+  z-index: -1;
+  pointer-events: none;
+  object-fit: var(--ds-we-fit, cover);
+}
+/* #root 保持原生层叠上下文（禁设 z-index，避免遮挡 body 级内置浏览器 webview 门户） */
+html[data-dream-skin="active"][data-dream-wallpaper="on"]:is([data-dream-surface="workspace"], [data-dream-surface="dots"], [data-dream-surface="feature"]) #root {
+  background-image: var(--ds-we-root-tint, none) !important;
+  background-color: transparent !important;
+  background-repeat: no-repeat !important;
+  background-size: 100% 100% !important;
+}
+html[data-dream-skin="active"][data-dream-wallpaper="on"][data-dream-has-wallpaper-layer="true"]:is([data-dream-surface="workspace"], [data-dream-surface="dots"], [data-dream-surface="feature"]) {
+  background-color: var(--ds-surface-canvas) !important;
+}
+html[data-dream-skin="active"][data-dream-wallpaper="on"][data-dream-has-wallpaper-layer="true"]:is([data-dream-surface="workspace"], [data-dream-surface="dots"], [data-dream-surface="feature"]) body {
+  background-image: none !important;
+  background-color: transparent !important;
+}
+
+/* 壁纸关闭态或受保护页面（Settings / Unknown）：零壁纸层、零滤镜残留 */
+html[data-dream-wallpaper="off"] #dream-skin-wallpaper-layer,
+html[data-dream-wallpaper="off"] #dream-skin-video-bg,
+html[data-dream-surface="protected"] #dream-skin-wallpaper-layer,
+html[data-dream-surface="protected"] #dream-skin-video-bg,
+html:not([data-dream-surface]) #dream-skin-wallpaper-layer,
+html:not([data-dream-surface]) #dream-skin-video-bg {
+  display: none !important;
+  background-image: none !important;
+  filter: none !important;
+}
+
+/* ==========================================================================
+   4. Codex 自作用域 Design Tokens（--cdx-ds-*，严格隔离于自有 UI 宿主）
+   ========================================================================== */
+
+.codex-ds-toolbar,
+.codex-ds-overlay,
+#codex-model-picker-extension,
+.codex-ds-toolbar[data-dream-shell="dark"],
+.codex-ds-overlay[data-dream-shell="dark"],
+html[data-dream-shell="dark"] .codex-ds-toolbar:not([data-dream-shell="light"]),
+html[data-dream-shell="dark"] .codex-ds-overlay:not([data-dream-shell="light"]),
+html[data-dream-shell="dark"] #codex-model-picker-extension {
+  /* 基于 Codex 26.1120 实测几何基准（36px 顶栏、26px 控件高、8px/6px/12px 圆角、z=48 < 原生 z-50） */
+  --cdx-ds-control-h: 26px;
+  --cdx-ds-control-inner-h: 24px;
+  --cdx-ds-hit-min: 26px;
+  --cdx-ds-icon-size: 13.5px;
+  --cdx-ds-icon-power: 12px;
+  --cdx-ds-dot-size: 5px;
+  --cdx-ds-font-sans: "Microsoft YaHei UI", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --cdx-ds-font-mono: "Cascadia Code", ui-monospace, "SFMono-Regular", Consolas, monospace;
+  --cdx-ds-font-size: 12px;
+  --cdx-ds-font-size-sm: 11px;
+  --cdx-ds-line-height: 1;
+  --cdx-ds-icon-gap: 5px;
+  --cdx-ds-control-px: 8px;
+  --cdx-ds-gap-item: 6px;
+  --cdx-ds-gap-group: 6px;
+  --cdx-ds-radius-xs: 5px;
+  --cdx-ds-radius-inner: 6px;
+  --cdx-ds-radius-control: 8px;
+  --cdx-ds-radius-popover: 12px;
+  --cdx-ds-radius-pill: 9999px;
+  --cdx-ds-toolbar-fallback-z: 42;
+  --cdx-ds-popover-z: 48;
+  --cdx-ds-ease: cubic-bezier(0.2, 0, 0, 1);
+  --cdx-ds-dur-fast: 120ms;
+  --cdx-ds-dur-ui: 150ms;
+
+  /* 夜间基准（Codex Native+ Obsidian Slate · 零紫调，中性炭墨 + OpenAI Cobalt） */
+  --cdx-ds-surface: rgb(25 28 34 / .72);
+  --cdx-ds-surface-muted: rgb(25 28 34 / .48);
+  --cdx-ds-surface-hover: rgb(243 245 248 / .09);
+  --cdx-ds-surface-active: rgb(243 245 248 / .14);
+
+  --cdx-ds-popover-bg: #1b1d22;
+  --cdx-ds-recessed: #121417;
+  --cdx-ds-control-bg: #24272e;
+  --cdx-ds-elevated: #2d313a;
+  --cdx-ds-footer-bg: #17191e;
+
+  --cdx-ds-border: rgb(243 245 248 / .12);
+  --cdx-ds-border-subtle: rgb(243 245 248 / .075);
+  --cdx-ds-border-strong: rgb(243 245 248 / .22);
+  --cdx-ds-border-hover: rgb(91 157 255 / .46);
+  --cdx-ds-sep: rgb(243 245 248 / .14);
+
+  --cdx-ds-fg: #f3f5f8;
+  --cdx-ds-fg-strong: #ffffff;
+  --cdx-ds-fg-secondary: #a6b0bd;
+  --cdx-ds-fg-muted: #808996;
+
+  --cdx-ds-accent: #5b9dff;
+  --cdx-ds-accent-hover: #7eb2ff;
+  --cdx-ds-on-accent: #0e131b;
+  --cdx-ds-accent-fg: #8ec0ff;
+  --cdx-ds-accent-soft: rgb(91 157 255 / .16);
+  --cdx-ds-accent-border: rgb(91 157 255 / .44);
+  --cdx-ds-selected-bg: #253145;
+
+  --cdx-ds-hover-subtle: rgb(243 245 248 / .06);
+  --cdx-ds-menu-hover: rgb(243 245 248 / .09);
+  --cdx-ds-badge-bg: rgb(243 245 248 / .085);
+  --cdx-ds-badge-fg: #c2c9d4;
+
+  --cdx-ds-track-bg: rgb(243 245 248 / .15);
+  --cdx-ds-thumb-bg: #f4f6f9;
+  --cdx-ds-thumb-border: rgb(255 255 255 / .28);
+  --cdx-ds-switch-thumb: #ffffff;
+
+  --cdx-ds-success: #5ac897;
+  --cdx-ds-danger: #eb7a88;
+  --cdx-ds-danger-bg: rgb(235 122 136 / .16);
+
+  --cdx-ds-scrollbar-thumb: rgb(243 245 248 / .18);
+  --cdx-ds-scrollbar-thumb-hover: rgb(243 245 248 / .30);
+
+  --cdx-ds-shadow-control: none;
+  --cdx-ds-shadow-popover: 0 0 0 1px rgb(0 0 0 / .58), 0 14px 34px -6px rgb(0 0 0 / .60), 0 4px 10px -2px rgb(0 0 0 / .36), inset 0 1px 0 rgb(255 255 255 / .07);
+  --cdx-ds-focus-ring: 0 0 0 2px var(--cdx-ds-popover-bg), 0 0 0 3.5px var(--cdx-ds-accent);
+}
+
+/* 日间基准（Codex Native+ Calm Mint-Paper · 无边框轻盈融入原生浅色栏） */
+.codex-ds-toolbar[data-dream-shell="light"],
+.codex-ds-overlay[data-dream-shell="light"],
+html[data-dream-shell="light"] .codex-ds-toolbar:not([data-dream-shell="dark"]),
+html[data-dream-shell="light"] .codex-ds-overlay:not([data-dream-shell="dark"]),
+html[data-dream-shell="light"] #codex-model-picker-extension {
+  --cdx-ds-surface: rgb(250 252 252 / .78);
+  --cdx-ds-surface-muted: rgb(244 248 247 / .64);
+  --cdx-ds-surface-hover: rgb(39 57 79 / .07);
+  --cdx-ds-surface-active: rgb(39 57 79 / .11);
+
+  --cdx-ds-popover-bg: #fafcfc;
+  --cdx-ds-recessed: #e8eeed;
+  --cdx-ds-control-bg: #edf2f1;
+  --cdx-ds-elevated: #ffffff;
+  --cdx-ds-footer-bg: #f1f5f4;
+
+  --cdx-ds-border: rgb(39 57 79 / .12);
+  --cdx-ds-border-subtle: rgb(39 57 79 / .08);
+  --cdx-ds-border-strong: rgb(39 57 79 / .22);
+  --cdx-ds-border-hover: rgb(44 103 197 / .38);
+  --cdx-ds-sep: rgb(39 57 79 / .14);
+
+  --cdx-ds-fg: #1f2b38;
+  --cdx-ds-fg-strong: #131c26;
+  --cdx-ds-fg-secondary: #526275;
+  --cdx-ds-fg-muted: #6d7c8d;
+
+  --cdx-ds-accent: #2c67c5;
+  --cdx-ds-accent-hover: #2253a3;
+  --cdx-ds-on-accent: #ffffff;
+  --cdx-ds-accent-fg: #2253a3;
+  --cdx-ds-accent-soft: rgb(44 103 197 / .10);
+  --cdx-ds-accent-border: rgb(44 103 197 / .34);
+  --cdx-ds-selected-bg: #e6eef9;
+
+  --cdx-ds-hover-subtle: rgb(39 57 79 / .055);
+  --cdx-ds-menu-hover: rgb(39 57 79 / .075);
+  --cdx-ds-badge-bg: rgb(39 57 79 / .065);
+  --cdx-ds-badge-fg: #4a5a6c;
+
+  --cdx-ds-track-bg: rgb(39 57 79 / .13);
+  --cdx-ds-thumb-bg: #ffffff;
+  --cdx-ds-thumb-border: rgb(39 57 79 / .18);
+  --cdx-ds-switch-thumb: #ffffff;
+
+  --cdx-ds-success: #257a55;
+  --cdx-ds-danger: #c24156;
+  --cdx-ds-danger-bg: rgb(194 65 86 / .11);
+
+  --cdx-ds-scrollbar-thumb: rgb(39 57 79 / .16);
+  --cdx-ds-scrollbar-thumb-hover: rgb(39 57 79 / .28);
+
+  --cdx-ds-shadow-control: none;
+  --cdx-ds-shadow-popover: 0 0 0 1px rgb(31 43 56 / .08), 0 12px 28px -6px rgb(31 43 56 / .14), 0 3px 8px -2px rgb(31 43 56 / .07);
+}
+
+/* ==========================================================================
+   5. 统一顶栏工具栏（正常文档流 + 三级响应式密度 + 统一溢出菜单）
+   ========================================================================== */
+
+.codex-ds-toolbar {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  align-self: center;
+  height: var(--cdx-ds-control-h);
+  margin: 0;
+  padding: 0;
+  gap: 0;
+  flex: 0 0 auto;
+  box-sizing: border-box;
+  user-select: none;
+  pointer-events: auto;
+  app-region: no-drag;
+  -webkit-app-region: no-drag;
+  font-family: var(--cdx-ds-font-sans);
+  font-size: var(--cdx-ds-font-size);
+  line-height: var(--cdx-ds-line-height);
+  color: var(--cdx-ds-fg);
+  text-shadow: none;
+  contain: style;
+}
+
+/* Tier 1（主槽位）：ApplicationMenuTopBar 正常弹性流右端，自动避开 WCO 137px 保留区并保持中段拖拽区连续 */
+.codex-ds-toolbar[data-dream-slot="native"] {
+  margin-inline-start: auto;
+  margin-inline-end: 4px;
+}
+
+/* Tier 2（二级正常流回退）：480px 窄窗或无 ApplicationMenuTopBar 时挂载于原生次级标题栏，零 WCO 挤压 */
+.codex-ds-toolbar[data-dream-slot="native-header"] {
+  margin-inline-start: auto;
+  margin-inline-end: 6px;
+  z-index: 2;
+}
+
+/* Tier 3（兜底固定回退）：严格低于原生 z-50 弹窗 */
+.codex-ds-toolbar[data-dream-slot="fallback"] {
+  position: fixed;
+  top: 5px;
+  right: var(--cdx-ds-fallback-right, 145px);
+  z-index: var(--cdx-ds-toolbar-fallback-z, 42);
+}
+
+.codex-ds-toolbar-items {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--cdx-ds-gap-item);
+  height: var(--cdx-ds-control-h);
+  flex: 0 0 auto;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.codex-ds-toolbar-item {
+  display: inline-flex;
+  align-items: center;
+  height: var(--cdx-ds-control-h);
+  flex: 0 0 auto;
+  box-sizing: border-box;
+}
+
+/* 5.1 顶栏壁纸动作组（Codex Native+ 无边框轻量 Ghost 菜单项：[状态点 + 图标 + 壁纸 | 电源开关]） */
+.codex-ds-group {
+  display: inline-flex;
+  align-items: center;
+  height: var(--cdx-ds-control-h);
+  border-radius: var(--cdx-ds-radius-inner);
+  border: 1px solid transparent;
+  background-color: transparent;
+  box-shadow: none;
+  overflow: hidden;
+  box-sizing: border-box;
+  app-region: no-drag;
+  -webkit-app-region: no-drag;
+  transition: border-color var(--cdx-ds-dur-fast) var(--cdx-ds-ease), background-color var(--cdx-ds-dur-fast) var(--cdx-ds-ease);
+}
+
+.codex-ds-group:hover {
+  background-color: var(--cdx-ds-hover-subtle);
+  border-color: var(--cdx-ds-border-subtle);
+}
+
+.codex-ds-toolbar[data-dream-wallpaper="off"] .codex-ds-group,
+.codex-ds-group[data-dream-wallpaper="off"] {
+  background-color: transparent;
+}
+
+.codex-ds-sep {
+  width: 1px;
+  height: 11px;
+  background: var(--cdx-ds-sep);
+  opacity: 0.45;
+  flex-shrink: 0;
+  pointer-events: none;
+}
+
+.codex-ds-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--cdx-ds-icon-gap);
+  height: var(--cdx-ds-control-h);
+  min-width: var(--cdx-ds-hit-min);
+  padding: 0 var(--cdx-ds-control-px);
+  margin: 0;
+  border: 1px solid transparent;
+  border-radius: var(--cdx-ds-radius-inner);
+  background-color: transparent;
+  color: var(--cdx-ds-fg);
+  box-shadow: none;
+  font-family: var(--cdx-ds-font-sans);
+  font-size: var(--cdx-ds-font-size);
+  font-weight: 500;
+  line-height: var(--cdx-ds-line-height);
+  white-space: nowrap;
+  box-sizing: border-box;
+  cursor: pointer;
+  outline: none;
+  user-select: none;
+  text-shadow: none;
+  app-region: no-drag;
+  -webkit-app-region: no-drag;
+  transition: background-color var(--cdx-ds-dur-fast) var(--cdx-ds-ease), color var(--cdx-ds-dur-fast) var(--cdx-ds-ease), border-color var(--cdx-ds-dur-fast) var(--cdx-ds-ease), opacity var(--cdx-ds-dur-fast) var(--cdx-ds-ease);
+}
+
+.codex-ds-btn:hover,
+.codex-ds-btn[aria-expanded="true"] {
+  background-color: var(--cdx-ds-surface-hover);
+  color: var(--cdx-ds-fg-strong);
+  border-color: transparent;
+}
+
+.codex-ds-btn:active {
+  background-color: var(--cdx-ds-surface-active);
+}
+
+.codex-ds-group .codex-ds-btn {
+  height: var(--cdx-ds-control-inner-h);
+  border: 0;
+  border-radius: 0;
+  background-color: transparent;
+  box-shadow: none;
+}
+
+.codex-ds-btn-main {
+  padding: 0 7.5px 0 8px;
+}
+
+.codex-ds-group .codex-ds-btn-main:hover,
+.codex-ds-group .codex-ds-btn-main[aria-expanded="true"] {
+  background-color: var(--cdx-ds-surface-hover);
+  color: var(--cdx-ds-fg-strong);
+}
+
+.codex-ds-group .codex-ds-btn:active {
+  background-color: var(--cdx-ds-surface-active);
+}
+
+.codex-ds-toolbar[data-dream-wallpaper="off"] .codex-ds-btn-main,
+.codex-ds-group[data-dream-wallpaper="off"] .codex-ds-btn-main {
+  color: var(--cdx-ds-fg-secondary);
+}
+
+.codex-ds-toolbar[data-dream-wallpaper="off"] .codex-ds-btn-main:hover,
+.codex-ds-toolbar[data-dream-wallpaper="off"] .codex-ds-btn-main[aria-expanded="true"],
+.codex-ds-group[data-dream-wallpaper="off"] .codex-ds-btn-main:hover,
+.codex-ds-group[data-dream-wallpaper="off"] .codex-ds-btn-main[aria-expanded="true"] {
+  color: var(--cdx-ds-fg-strong);
+}
+
+.codex-ds-btn-power {
+  width: 26px;
+  min-width: 26px;
+  padding: 0;
+  gap: 0;
+  color: var(--cdx-ds-fg-secondary);
+}
+
+.codex-ds-btn-power .codex-ds-icon,
+.codex-ds-btn-power svg {
+  width: var(--cdx-ds-icon-power);
+  height: var(--cdx-ds-icon-power);
+}
+
+/* 壁纸开启态：悬停电源按钮提示可关闭（克制玫瑰红反馈） */
+.codex-ds-btn-power[aria-checked="true"]:hover {
+  color: var(--cdx-ds-danger);
+  background-color: var(--cdx-ds-danger-bg);
+}
+
+/* 壁纸关闭态：悬停电源按钮提示可开启（克制主题强调色反馈） */
+.codex-ds-btn-power[aria-checked="false"] {
+  color: var(--cdx-ds-fg-muted);
+}
+
+.codex-ds-btn-power[aria-checked="false"]:hover {
+  color: var(--cdx-ds-accent-fg);
+  background-color: var(--cdx-ds-accent-soft);
+}
+
+.codex-ds-btn-power[data-pending="true"] {
+  opacity: 0.58;
+  cursor: progress;
+}
+
+.codex-ds-icon {
+  width: var(--cdx-ds-icon-size);
+  height: var(--cdx-ds-icon-size);
+  flex-shrink: 0;
+  display: inline-block;
+  stroke: currentColor;
+}
+
+.codex-ds-label {
+  display: inline-block;
+  font-size: var(--cdx-ds-font-size);
+  line-height: 1;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+/* 克制 ON/OFF 状态点：开启实心强调色、关闭空心细环 */
+.codex-ds-status-dot {
+  width: var(--cdx-ds-dot-size);
+  height: var(--cdx-ds-dot-size);
+  border-radius: 50%;
+  flex-shrink: 0;
+  box-sizing: border-box;
+  pointer-events: none;
+  background: var(--cdx-ds-accent);
+  border: 1px solid transparent;
+  transition: background-color var(--cdx-ds-dur-fast) var(--cdx-ds-ease), border-color var(--cdx-ds-dur-fast) var(--cdx-ds-ease);
+}
+
+.codex-ds-toolbar[data-dream-wallpaper="off"] .codex-ds-status-dot,
+.codex-ds-group[data-dream-wallpaper="off"] .codex-ds-status-dot {
+  background: transparent;
+  border: 1.35px solid var(--cdx-ds-fg-muted);
+}
+
+/* 5.2 三级响应式密度（full -> compact 图标化 -> narrow 统一溢出入口） */
+.codex-ds-toolbar[data-dream-density="compact"] .codex-ds-label {
+  display: none;
+}
+
+.codex-ds-toolbar[data-dream-density="compact"] .codex-ds-btn-main {
+  width: 26px;
+  min-width: 26px;
+  padding: 0;
+  gap: 0;
+}
+
+.codex-ds-toolbar[data-dream-density="compact"] .codex-ds-status-dot {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 4.5px;
+  height: 4.5px;
+}
+
+.codex-ds-overflow-btn {
+  display: none;
+  width: var(--cdx-ds-control-h);
+  min-width: var(--cdx-ds-control-h);
+  height: var(--cdx-ds-control-h);
+  padding: 0;
+  gap: 0;
+}
+
+.codex-ds-overflow-dot {
+  display: none;
+  position: absolute;
+  top: 3.5px;
+  right: 3.5px;
+  width: var(--cdx-ds-dot-size);
+  height: var(--cdx-ds-dot-size);
+  border-radius: 50%;
+  background: var(--cdx-ds-accent);
+  pointer-events: none;
+}
+
+.codex-ds-overflow-btn[data-has-active="true"] .codex-ds-overflow-dot {
+  display: block;
+}
+
+.codex-ds-toolbar[data-dream-density="narrow"] .codex-ds-toolbar-items {
+  display: none;
+}
+
+.codex-ds-toolbar[data-dream-density="narrow"] .codex-ds-overflow-btn {
+  display: inline-flex;
+}
+
+/* ==========================================================================
+   6. 触发器锚定浮层基底与窄窗统一溢出菜单（z-index: 48，严格低于原生 z-50）
+   ========================================================================== */
+
+.codex-ds-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: var(--cdx-ds-popover-z, 48);
+  background: transparent;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  font-family: var(--cdx-ds-font-sans);
+  box-sizing: border-box;
+  transition: opacity var(--cdx-ds-dur-fast) var(--cdx-ds-ease), visibility var(--cdx-ds-dur-fast) var(--cdx-ds-ease);
+}
+
+.codex-ds-overlay[data-open="true"] {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+}
+
+.codex-ds-popover {
+  position: fixed;
+  /* 坐标不写 !important，交由 JS 触发器锚定与视口安全边距夹紧 */
+  top: 42px;
+  right: 12px;
+  left: auto;
+  max-width: calc(100vw - 24px);
+  max-height: calc(100dvh - 56px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--cdx-ds-popover-bg);
+  border: 1px solid var(--cdx-ds-border);
+  border-radius: var(--cdx-ds-radius-popover);
+  box-shadow: var(--cdx-ds-shadow-popover);
+  backdrop-filter: none;
+  color: var(--cdx-ds-fg);
+  font-family: var(--cdx-ds-font-sans);
+  font-size: 13px;
+  line-height: 1.4;
+  box-sizing: border-box;
+  user-select: none;
+  text-shadow: none;
+  contain: layout style;
+  app-region: no-drag;
+  -webkit-app-region: no-drag;
+  transform: translateY(-4px) scale(0.985);
+  transform-origin: top right;
+  opacity: 0;
+  pointer-events: none;
+  transition: transform var(--cdx-ds-dur-ui) var(--cdx-ds-ease), opacity var(--cdx-ds-dur-fast) var(--cdx-ds-ease);
+}
+
+.codex-ds-overlay[data-open="true"] .codex-ds-popover {
+  transform: translateY(0) scale(1);
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* 6.1 窄窗溢出菜单（#codex-dream-overflow-menu） */
+.codex-ds-overflow-menu {
+  width: 228px;
+  padding: 6px;
+  gap: 2px;
+}
+
+.codex-ds-menu-header {
+  padding: 4px 8px 5px;
+  font-size: var(--cdx-ds-font-size-sm);
+  font-weight: 600;
+  color: var(--cdx-ds-fg-muted);
+  letter-spacing: 0.01em;
+}
+
+.codex-ds-menu-divider {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--cdx-ds-border-subtle);
+  flex-shrink: 0;
+}
+
+.codex-ds-menu-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  min-height: 32px;
+  padding: 6px 8px;
+  margin: 0;
+  border: 1px solid transparent;
+  border-radius: var(--cdx-ds-radius-control);
+  background: transparent;
+  color: var(--cdx-ds-fg);
+  font-family: var(--cdx-ds-font-sans);
+  font-size: var(--cdx-ds-font-size);
+  font-weight: 500;
+  line-height: 1.25;
+  text-align: left;
+  cursor: pointer;
+  outline: none;
+  box-sizing: border-box;
+  transition: background-color var(--cdx-ds-dur-fast) var(--cdx-ds-ease), color var(--cdx-ds-dur-fast) var(--cdx-ds-ease);
+}
+
+.codex-ds-menu-item:hover,
+.codex-ds-menu-item:focus-visible {
+  background: var(--cdx-ds-menu-hover);
+  color: var(--cdx-ds-fg-strong);
+}
+
+.codex-ds-menu-item[data-danger="true"]:hover,
+.codex-ds-menu-item[data-danger="true"]:focus-visible {
+  background: var(--cdx-ds-danger-bg);
+  color: var(--cdx-ds-danger);
+}
+
+.codex-ds-menu-item[data-danger="true"]:hover .codex-ds-menu-icon,
+.codex-ds-menu-item[data-danger="true"]:focus-visible .codex-ds-menu-icon {
+  color: var(--cdx-ds-danger);
+}
+
+.codex-ds-menu-item:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.codex-ds-menu-item-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.codex-ds-menu-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  color: var(--cdx-ds-fg-secondary);
+}
+
+.codex-ds-menu-icon svg {
+  width: 14px;
+  height: 14px;
+  display: inline-block;
+  stroke: currentColor;
+}
+
+.codex-ds-menu-item[data-active="true"] .codex-ds-menu-icon {
+  color: var(--cdx-ds-accent);
+}
+
+.codex-ds-menu-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.codex-ds-menu-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: var(--cdx-ds-radius-pill);
+  background: var(--cdx-ds-badge-bg);
+  color: var(--cdx-ds-badge-fg);
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.codex-ds-menu-item[data-active="true"] .codex-ds-menu-badge {
+  background: var(--cdx-ds-accent-soft);
+  color: var(--cdx-ds-accent-fg);
+}
+
+/* ==========================================================================
+   7. 壁纸设置浮层（#codex-dream-popover，318px Raycast/Linear 级设计系统）
+   ========================================================================== */
+
+.codex-ds-wp-popover {
+  width: 318px;
+}
+
+.codex-ds-wp-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 11px 11px 11px 14px;
+  border-bottom: 1px solid var(--cdx-ds-border-subtle);
+  flex-shrink: 0;
+  box-sizing: border-box;
+}
+
+.codex-ds-wp-title-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.codex-ds-wp-title {
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--cdx-ds-fg-strong);
+  white-space: nowrap;
+}
+
+.codex-ds-theme-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: var(--cdx-ds-radius-pill);
+  border: 1px solid var(--cdx-ds-accent-border);
+  background: var(--cdx-ds-accent-soft);
+  color: var(--cdx-ds-accent-fg);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  box-sizing: border-box;
+}
+
+.codex-ds-theme-badge svg {
+  width: 11px;
+  height: 11px;
+  flex-shrink: 0;
+}
+
+.codex-ds-close-btn {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--cdx-ds-radius-inner);
+  color: var(--cdx-ds-fg-muted);
+  background: transparent;
+  cursor: pointer;
+  box-sizing: border-box;
+  transition: background-color var(--cdx-ds-dur-fast) var(--cdx-ds-ease), color var(--cdx-ds-dur-fast) var(--cdx-ds-ease);
+}
+
+.codex-ds-close-btn:hover {
+  background: var(--cdx-ds-menu-hover);
+  color: var(--cdx-ds-fg-strong);
+}
+
+/* 顶部“启用壁纸”总开关区：壁纸 OFF 时仍保持 100% 锐利可操作 */
+.codex-ds-wp-master {
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--cdx-ds-border-subtle);
+  background: var(--cdx-ds-footer-bg);
+  flex-shrink: 0;
+  box-sizing: border-box;
+}
+
+.codex-ds-wp-body {
+  display: grid;
+  gap: 12px;
+  padding: 12px 14px 14px;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  box-sizing: border-box;
+  scrollbar-width: thin;
+  scrollbar-color: var(--cdx-ds-scrollbar-thumb) transparent;
+  transition: opacity var(--cdx-ds-dur-ui) var(--cdx-ds-ease);
+}
+
+.codex-ds-wp-body::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.codex-ds-wp-body::-webkit-scrollbar-track {
+  background: transparent;
+}
+.codex-ds-wp-body::-webkit-scrollbar-thumb {
+  background: var(--cdx-ds-scrollbar-thumb);
+  border-radius: var(--cdx-ds-radius-pill);
+}
+.codex-ds-wp-body::-webkit-scrollbar-thumb:hover {
+  background: var(--cdx-ds-scrollbar-thumb-hover);
+}
+
+/* 壁纸关闭态下参数区克制降饱和置灰，保留当前已存数值可读性 */
+.codex-ds-wp-body[data-disabled="true"] {
+  opacity: 0.45;
+  pointer-events: none;
+  filter: saturate(0.5);
+}
+
+.codex-ds-section {
+  display: grid;
+  gap: 11px;
+  min-width: 0;
+}
+
+.codex-ds-section-title {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--cdx-ds-fg-muted);
+  letter-spacing: 0.01em;
+  margin-bottom: -3px;
+}
+
+.codex-ds-divider {
+  height: 1px;
+  background: var(--cdx-ds-border-subtle);
+  border: 0;
+  margin: 1px 0;
+}
+
+/* 实时进度滑杆（--cdx-ds-slider-pct 仅写于当前 input 节点，零全局重算） */
+.codex-ds-setting {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: 6px 12px;
+  min-width: 0;
+}
+
+.codex-ds-setting label {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--cdx-ds-fg);
+}
+
+.codex-ds-setting output {
+  min-width: 40px;
+  text-align: right;
+  font-family: var(--cdx-ds-font-mono);
+  font-size: 11.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--cdx-ds-fg-secondary);
+  cursor: default;
+  transition: color var(--cdx-ds-dur-fast) var(--cdx-ds-ease);
+}
+
+.codex-ds-setting:is(:hover, :focus-within) output {
+  color: var(--cdx-ds-fg-strong);
+}
+
+.codex-ds-range {
+  grid-column: 1 / -1;
+  width: 100%;
+  height: 18px;
+  margin: 0;
+  appearance: none;
+  -webkit-appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+.codex-ds-range::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: var(--cdx-ds-radius-pill);
+  background: linear-gradient(var(--cdx-ds-accent), var(--cdx-ds-accent)) 0 / var(--cdx-ds-slider-pct, 0%) 100% no-repeat var(--cdx-ds-track-bg);
+}
+
+.codex-ds-range::-webkit-slider-thumb {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 14px;
+  height: 14px;
+  margin-top: -5px;
+  border-radius: 50%;
+  background: var(--cdx-ds-thumb-bg);
+  border: 1.5px solid var(--cdx-ds-accent);
+  box-shadow: var(--cdx-ds-shadow-control);
+  transition: transform var(--cdx-ds-dur-fast) var(--cdx-ds-ease), border-color var(--cdx-ds-dur-fast) var(--cdx-ds-ease);
+}
+
+.codex-ds-range:hover::-webkit-slider-thumb,
+.codex-ds-range:active::-webkit-slider-thumb {
+  transform: scale(1.08);
+  border-color: var(--cdx-ds-accent-hover);
+}
+
+/* 4 段式分段单选栏（底纱色调 + 适配方式） */
+.codex-ds-field {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.codex-ds-field-label {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--cdx-ds-fg);
+}
+
+.codex-ds-segmented {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 2px;
+  padding: 2px;
+  min-height: 30px;
+  border-radius: var(--cdx-ds-radius-control);
+  border: 1px solid var(--cdx-ds-border-subtle);
+  background: var(--cdx-ds-recessed);
+  box-sizing: border-box;
+}
+
+.codex-ds-seg-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-width: 0;
+  height: 24px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: var(--cdx-ds-radius-inner);
+  background: transparent;
+  color: var(--cdx-ds-fg-secondary);
+  font-family: var(--cdx-ds-font-sans);
+  font-size: var(--cdx-ds-font-size);
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  box-sizing: border-box;
+  transition: background-color var(--cdx-ds-dur-fast) var(--cdx-ds-ease), color var(--cdx-ds-dur-fast) var(--cdx-ds-ease);
+}
+
+.codex-ds-seg-btn:hover {
+  color: var(--cdx-ds-fg-strong);
+  background: var(--cdx-ds-hover-subtle);
+}
+
+.codex-ds-seg-btn[aria-checked="true"] {
+  color: var(--cdx-ds-fg-strong);
+  background: var(--cdx-ds-elevated);
+  font-weight: 600;
+  box-shadow: var(--cdx-ds-shadow-control);
+}
+
+.codex-ds-swatch {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  border: 1px solid var(--cdx-ds-border-strong);
+  box-sizing: border-box;
+}
+
+/* 整数像素开关行（34×18px，14px 滑圆，100%/125%/150%/175%/200% DPI 均锐利） */
+.codex-ds-switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.codex-ds-switch-meta {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.codex-ds-switch-meta label {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--cdx-ds-fg);
+  cursor: pointer;
+}
+
+.codex-ds-switch-desc {
+  font-size: 11px;
+  color: var(--cdx-ds-fg-muted);
+  line-height: 1.35;
+}
+
+.codex-ds-switch {
+  position: relative;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  width: 34px;
+  height: 18px;
+  padding: 2px;
+  border: 0;
+  border-radius: var(--cdx-ds-radius-pill);
+  background: var(--cdx-ds-recessed);
+  box-shadow: inset 0 0 0 1px var(--cdx-ds-border);
+  cursor: pointer;
+  box-sizing: border-box;
+  transition: background-color var(--cdx-ds-dur-ui) var(--cdx-ds-ease), box-shadow var(--cdx-ds-dur-ui) var(--cdx-ds-ease), opacity var(--cdx-ds-dur-fast) var(--cdx-ds-ease);
+}
+
+.codex-ds-switch::after {
+  content: "";
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--cdx-ds-switch-thumb);
+  box-shadow: 0 1px 2px rgb(0 0 0 / .24);
+  transform: translateX(0);
+  transition: transform var(--cdx-ds-dur-ui) var(--cdx-ds-ease);
+}
+
+.codex-ds-switch:hover {
+  box-shadow: inset 0 0 0 1px var(--cdx-ds-border-strong);
+}
+
+.codex-ds-switch[aria-checked="true"] {
+  background: var(--cdx-ds-accent);
+  box-shadow: inset 0 0 0 1px transparent;
+}
+
+.codex-ds-switch[aria-checked="true"]::after {
+  transform: translateX(16px);
+}
+
+.codex-ds-switch[data-pending="true"] {
+  opacity: 0.6;
+  cursor: progress;
+}
+
+/* 通栏底栏与诚实落盘状态反馈 */
+.codex-ds-wp-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 11px 9px 14px;
+  border-top: 1px solid var(--cdx-ds-border-subtle);
+  background: var(--cdx-ds-footer-bg);
+  flex-shrink: 0;
+  box-sizing: border-box;
+}
+
+.codex-ds-save-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--cdx-ds-fg-muted);
+}
+
+.codex-ds-save-status::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  display: none;
+}
+
+.codex-ds-save-status[data-state="saving"] {
+  color: var(--cdx-ds-fg-secondary);
+}
+.codex-ds-save-status[data-state="saving"]::before {
+  display: inline-block;
+  background: var(--cdx-ds-accent);
+}
+
+.codex-ds-save-status[data-state="saved"] {
+  color: var(--cdx-ds-success);
+}
+.codex-ds-save-status[data-state="saved"]::before {
+  display: inline-block;
+  background: var(--cdx-ds-success);
+}
+
+.codex-ds-save-status[data-state="error"] {
+  color: var(--cdx-ds-danger);
+}
+.codex-ds-save-status[data-state="error"]::before {
+  display: inline-block;
+  background: var(--cdx-ds-danger);
+}
+
+.codex-ds-reset-btn {
+  height: 26px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: var(--cdx-ds-radius-inner);
+  color: var(--cdx-ds-fg-secondary);
+  background: transparent;
+  font-family: var(--cdx-ds-font-sans);
+  font-size: var(--cdx-ds-font-size);
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  box-sizing: border-box;
+  transition: background-color var(--cdx-ds-dur-fast) var(--cdx-ds-ease), color var(--cdx-ds-dur-fast) var(--cdx-ds-ease);
+}
+
+.codex-ds-reset-btn:hover:not(:disabled) {
+  background: var(--cdx-ds-menu-hover);
+  color: var(--cdx-ds-fg-strong);
+}
+
+.codex-ds-reset-btn:disabled {
+  opacity: 0.42;
+  cursor: default;
+}
+
+/* ==========================================================================
+   8. 模型选择器扩展区（壁纸 ON/OFF 与日/夜双态均保持完整清晰可用）
+   ========================================================================== */
+
+[data-cmpe-wrapper] {
+  width: min(344px, calc(100vw - 24px)) !important;
+  min-width: 0 !important;
+}
+[data-cmpe-card] {
+  width: 100% !important;
+  min-width: 0 !important;
+  height: auto !important;
+  max-height: min(640px, calc(100dvh - 28px)) !important;
+  overflow: auto !important;
+}
+
+/* 外层原生菜单卡底色在非受保护表面壁纸开启态覆写；壁纸关闭态与受保护页面保留 100% 原生 Radix 菜单外观 */
+html[data-dream-skin="active"][data-dream-wallpaper="on"]:is([data-dream-surface="workspace"], [data-dream-surface="dots"], [data-dream-surface="feature"]) [data-cmpe-card] {
+  border: 1px solid var(--ds-border-default) !important;
+  border-radius: var(--ds-radius-lg) !important;
+  background: var(--ds-surface-panel) !important;
+  color: var(--ds-text-primary) !important;
+  box-shadow: var(--ds-shadow-popover) !important;
+  backdrop-filter: none !important;
+  scrollbar-width: thin;
+  scrollbar-color: var(--ds-scrollbar-thumb) transparent;
+}
+html[data-dream-skin="active"][data-dream-wallpaper="on"]:is([data-dream-surface="workspace"], [data-dream-surface="dots"], [data-dream-surface="feature"]) [data-cmpe-card]::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+html[data-dream-skin="active"][data-dream-wallpaper="on"]:is([data-dream-surface="workspace"], [data-dream-surface="dots"], [data-dream-surface="feature"]) [data-cmpe-card]::-webkit-scrollbar-track {
+  background: transparent;
+}
+html[data-dream-skin="active"][data-dream-wallpaper="on"]:is([data-dream-surface="workspace"], [data-dream-surface="dots"], [data-dream-surface="feature"]) [data-cmpe-card]::-webkit-scrollbar-thumb {
+  background: var(--ds-scrollbar-thumb);
+  border-radius: var(--ds-radius-pill);
+}
+html[data-dream-skin="active"][data-dream-wallpaper="on"]:is([data-dream-surface="workspace"], [data-dream-surface="dots"], [data-dream-surface="feature"]) [data-cmpe-card]::-webkit-scrollbar-thumb:hover {
+  background: var(--ds-scrollbar-thumb-hover);
+}
+
+/* 扩展面板自身 100% 消费自作用域 --cdx-ds-* 令牌，壁纸关闭态零掉色/零失效 */
+#codex-model-picker-extension {
+  display: grid;
+  gap: 10px;
+  margin-top: 6px;
+  padding: 12px 12px 10px;
+  border-top: 1px solid var(--cdx-ds-border-subtle);
+  color: var(--cdx-ds-fg);
+  font-family: var(--cdx-ds-font-sans);
+  font-size: 12.5px;
+  line-height: 1.45;
+  text-align: left;
+  user-select: none;
+  color-scheme: dark;
+  box-sizing: border-box;
+}
+html[data-dream-shell="light"] #codex-model-picker-extension {
+  color-scheme: light;
+}
+#codex-model-picker-extension .cmpe-section,
+#codex-model-picker-extension .cmpe-heading,
+#codex-model-picker-extension .cmpe-tabs-row,
+#codex-model-picker-extension .cmpe-tab-btn,
+#codex-model-picker-extension .cmpe-agent-settings,
+#codex-model-picker-extension .cmpe-select-row,
+#codex-model-picker-extension .cmpe-select-wrap,
+#codex-model-picker-extension select,
+#codex-model-picker-extension .cmpe-footer,
+#codex-model-picker-extension .cmpe-reload,
+#codex-model-picker-extension .cmpe-apply {
+  box-sizing: border-box;
+}
+#codex-model-picker-extension .cmpe-section {
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+}
+#codex-model-picker-extension .cmpe-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+#codex-model-picker-extension .cmpe-label {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--cdx-ds-fg);
+}
+#codex-model-picker-extension .cmpe-scope {
+  font-size: 11px;
+  color: var(--cdx-ds-fg-muted);
+}
+#codex-model-picker-extension .cmpe-tabs-row {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 2px;
+  padding: 2px;
+  min-height: 30px;
+  background: var(--cdx-ds-recessed);
+  border: 1px solid var(--cdx-ds-border-subtle);
+  border-radius: var(--cdx-ds-radius-control);
+}
+#codex-model-picker-extension .cmpe-tab-btn {
+  min-width: 0;
+  height: 26px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: var(--cdx-ds-radius-inner);
+  color: var(--cdx-ds-fg-secondary);
+  background: transparent;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color var(--cdx-ds-dur-fast) var(--cdx-ds-ease), color var(--cdx-ds-dur-fast) var(--cdx-ds-ease);
+}
+#codex-model-picker-extension .cmpe-tab-btn:hover:not(:disabled) {
+  color: var(--cdx-ds-fg-strong);
+  background: var(--cdx-ds-hover-subtle);
+}
+#codex-model-picker-extension .cmpe-tab-btn[aria-pressed="true"] {
+  color: var(--cdx-ds-fg-strong);
+  background: var(--cdx-ds-elevated);
+  font-weight: 600;
+  box-shadow: var(--cdx-ds-shadow-control);
+}
+#codex-model-picker-extension .cmpe-agent-settings {
+  display: grid;
+  gap: 8px;
+}
+#codex-model-picker-extension .cmpe-select-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 176px;
+  align-items: center;
+  gap: 10px;
+}
+#codex-model-picker-extension .cmpe-select-row .cmpe-label {
+  color: var(--cdx-ds-fg-secondary);
+}
+#codex-model-picker-extension .cmpe-select-wrap {
+  position: relative;
+  min-width: 0;
+}
+#codex-model-picker-extension .cmpe-chevron {
+  position: absolute;
+  right: 9px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 12px;
+  height: 12px;
+  pointer-events: none;
+  color: var(--cdx-ds-fg-muted);
+  transition: color var(--cdx-ds-dur-fast) var(--cdx-ds-ease);
+}
+#codex-model-picker-extension .cmpe-select-wrap:hover .cmpe-chevron {
+  color: var(--cdx-ds-fg-secondary);
+}
+#codex-model-picker-extension select {
+  appearance: none;
+  display: block;
+  width: 100%;
+  min-height: 30px;
+  margin: 0;
+  padding: 4px 28px 4px 10px;
+  border: 1px solid var(--cdx-ds-border);
+  border-radius: 7px;
+  background: var(--cdx-ds-control-bg);
+  color: var(--cdx-ds-fg);
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 1.4;
+  cursor: pointer;
+  color-scheme: dark;
+  transition: border-color var(--cdx-ds-dur-fast) var(--cdx-ds-ease), background-color var(--cdx-ds-dur-fast) var(--cdx-ds-ease);
+}
+html[data-dream-shell="light"] #codex-model-picker-extension select {
+  color-scheme: light;
+}
+#codex-model-picker-extension select:hover:not(:disabled) {
+  border-color: var(--cdx-ds-border-strong);
+  background: var(--cdx-ds-elevated);
+}
+#codex-model-picker-extension .cmpe-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--cdx-ds-border-subtle);
+  font-size: 11.5px;
+}
+#codex-model-picker-extension .cmpe-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--cdx-ds-fg-muted);
+  line-height: 1.4;
+}
+#codex-model-picker-extension .cmpe-status::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  display: none;
+}
+#codex-model-picker-extension .cmpe-status[data-state="dirty"] {
+  color: var(--cdx-ds-fg);
+}
+#codex-model-picker-extension .cmpe-status[data-state="dirty"]::before {
+  display: inline-block;
+  background: var(--cdx-ds-accent);
+}
+#codex-model-picker-extension .cmpe-status[data-state="saved"] {
+  color: var(--cdx-ds-success);
+}
+#codex-model-picker-extension .cmpe-status[data-state="saved"]::before {
+  display: inline-block;
+  background: var(--cdx-ds-success);
+}
+#codex-model-picker-extension .cmpe-status[data-state="error"] {
+  color: var(--cdx-ds-danger);
+}
+#codex-model-picker-extension .cmpe-status[data-state="error"]::before {
+  display: inline-block;
+  background: var(--cdx-ds-danger);
+}
+#codex-model-picker-extension .cmpe-btn-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+#codex-model-picker-extension .cmpe-reload {
+  height: 28px;
+  padding: 0 9px;
+  border: 1px solid var(--cdx-ds-border);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--cdx-ds-fg-secondary);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color var(--cdx-ds-dur-fast) var(--cdx-ds-ease), color var(--cdx-ds-dur-fast) var(--cdx-ds-ease);
+}
+#codex-model-picker-extension .cmpe-reload:hover {
+  background: var(--cdx-ds-menu-hover);
+  color: var(--cdx-ds-fg-strong);
+}
+#codex-model-picker-extension .cmpe-apply {
+  flex: none;
+  min-width: 56px;
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: var(--cdx-ds-accent);
+  color: var(--cdx-ds-on-accent);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 550;
+  cursor: pointer;
+  transition: background-color var(--cdx-ds-dur-fast) var(--cdx-ds-ease), opacity var(--cdx-ds-dur-fast) var(--cdx-ds-ease);
+}
+#codex-model-picker-extension .cmpe-apply:hover:enabled {
+  background: var(--cdx-ds-accent-hover);
+}
+#codex-model-picker-extension .cmpe-apply:disabled {
+  background: var(--cdx-ds-recessed);
+  color: var(--cdx-ds-fg-muted);
+  border-color: var(--cdx-ds-border-subtle);
+  cursor: default;
+}
+#codex-model-picker-extension [hidden] {
+  display: none !important;
+}
+#codex-model-picker-extension :is(select, [data-context]):disabled {
+  opacity: .6;
+  cursor: wait;
+}
+#codex-model-picker-extension option {
+  background: var(--cdx-ds-popover-bg) !important;
+  color: var(--cdx-ds-fg) !important;
+}
+#codex-model-picker-extension option:checked {
+  background: var(--cdx-ds-selected-bg) !important;
+}
+#codex-model-picker-extension option:disabled {
+  color: var(--cdx-ds-fg-muted) !important;
+}
+@supports (appearance: base-select) {
+  #codex-model-picker-extension select,
+  #codex-model-picker-extension select::picker(select) {
+    appearance: base-select !important;
+  }
+  #codex-model-picker-extension select::picker-icon {
+    display: none;
+  }
+  #codex-model-picker-extension select::picker(select) {
+    background: var(--cdx-ds-popover-bg) !important;
+    color: var(--cdx-ds-fg) !important;
+    border: 1px solid var(--cdx-ds-border);
+    border-radius: 10px;
+    padding: 4px;
+    max-height: min(280px, calc(100dvh - 32px));
+    overflow-y: auto;
+    scrollbar-width: thin;
+    box-shadow: var(--cdx-ds-shadow-popover);
+  }
+  #codex-model-picker-extension option {
+    min-height: 28px;
+    padding: 4px 8px;
+    border-radius: var(--cdx-ds-radius-inner);
+    font: inherit;
+    font-size: 12.5px;
+    line-height: 1.45;
+    gap: 8px;
+  }
+  #codex-model-picker-extension option:checked {
+    background: var(--cdx-ds-selected-bg) !important;
+    font-weight: 500;
+  }
+  #codex-model-picker-extension option:is(:hover, :focus-visible) {
+    background: var(--cdx-ds-menu-hover) !important;
+  }
+}
+
+/* ==========================================================================
+   9. 键盘焦点环与自有控件降动效遵循（严禁命中任何 Codex 原生节点）
+   ========================================================================== */
+
+.codex-ds-btn:focus-visible,
+.codex-ds-menu-item:focus-visible,
+.codex-ds-close-btn:focus-visible,
+.codex-ds-range:focus-visible,
+.codex-ds-seg-btn:focus-visible,
+.codex-ds-switch:focus-visible,
+.codex-ds-reset-btn:focus-visible,
+#codex-model-picker-extension .cmpe-tab-btn:focus-visible,
+#codex-model-picker-extension select:focus-visible,
+#codex-model-picker-extension .cmpe-reload:focus-visible,
+#codex-model-picker-extension .cmpe-apply:focus-visible {
+  outline: none;
+  box-shadow: var(--cdx-ds-focus-ring);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .codex-ds-group,
+  .codex-ds-btn,
+  .codex-ds-status-dot,
+  .codex-ds-overlay,
+  .codex-ds-popover,
+  .codex-ds-menu-item,
+  .codex-ds-close-btn,
+  .codex-ds-wp-body,
+  .codex-ds-setting output,
+  .codex-ds-range::-webkit-slider-thumb,
+  .codex-ds-seg-btn,
+  .codex-ds-switch,
+  .codex-ds-switch::after,
+  .codex-ds-reset-btn,
+  #codex-model-picker-extension .cmpe-tab-btn,
+  #codex-model-picker-extension .cmpe-chevron,
+  #codex-model-picker-extension select,
+  #codex-model-picker-extension .cmpe-reload,
+  #codex-model-picker-extension .cmpe-apply {
+    transition-duration: 1ms !important;
+  }
+}
+
+/* 4107: tint only the native decorative paints. Preserve motion and geometry. */
+html[data-dream-skin="active"][data-dream-wallpaper="on"][data-dream-surface="workspace"] :is(
+  [data-app-shell-fade][aria-hidden="true"],
+  [aria-hidden="true"].pointer-events-none[class*="var(--app-shell-content-fade"],
+  [aria-hidden="true"].pointer-events-none.absolute.z-0[class*="background-"]:is(.from-surface,.bg-surface)
+) {
+  background-color: transparent !important;
+  background-image: none !important;
+}
+html[data-dream-skin="active"][data-dream-wallpaper="on"][data-dream-surface="workspace"] [data-rail-home-surface="local-thread"][data-app-shell-active-page="true"] [class*="footer-"][class*="shiftWithTranscript-"].pointer-events-none::before,
+html[data-dream-skin="active"][data-dream-wallpaper="on"][data-dream-surface="workspace"] [data-rail-home-surface="local-thread"][data-app-shell-active-page="true"] [class*="footer-"][class*="shiftWithTranscript-"].pointer-events-none::after {
+  background-color: transparent !important;
+  background-image: none !important;
+}
+/* Native image preview owns the dimming transition. Reuse the active image
+   inside that overlay so the transcript never becomes its backdrop. */
+html[data-dream-skin="active"][data-dream-wallpaper="on"][data-dream-surface="workspace"][data-dream-has-wallpaper-layer="true"] .codex-dialog-overlay[class*="imageOverlay-"] {
+  --ds-preview-tone: color-mix(in srgb, var(--ds-surface-canvas) 56%, transparent);
+  background-color: var(--ds-surface-canvas) !important;
+  background-image: linear-gradient(var(--ds-preview-tone), var(--ds-preview-tone)), var(--dream-skin-art) !important;
+  background-position: center, var(--ds-preview-position, center) !important;
+  background-size: 100% 100%, var(--ds-preview-size, cover) !important;
+  background-repeat: no-repeat !important;
+}

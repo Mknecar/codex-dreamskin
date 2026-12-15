@@ -1,0 +1,1 @@
+{"name":"codex-dreamskin","private":true,"scripts":{"test":"node --test host-mode.test.mjs"},"devDependencies":{"jsdom":"26.1.0"}}
