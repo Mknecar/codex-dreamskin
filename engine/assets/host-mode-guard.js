@@ -129,7 +129,35 @@ function installHostModeGuard(win, mount, revision, contract, disk, protocol) {
     doc.getElementById("chatgpt-dream-skin-operation")?.remove();
   }
 
+  // Keep only the two compressed inputs inside this guard across route revocation.
+  // No DOM, decoded surfaces, URLs or renderer callbacks survive in this cache.
+  const artSlot = "__CODEX_DREAM_SKIN_ART_CACHE__";
+  const themeSlot = "__CODEX_DREAM_SKIN_PEER_THEMES__";
+  let parked = [];
+  function park() {
+    parked = [];
+    if (disposed || !preferences.current().enabled) return;
+    const themes = win[themeSlot], art = win[artSlot];
+    if (!(themes instanceof Map) || !(art instanceof Map)) return;
+    for (const meta of themes.values()) {
+      const blob = art.get(meta.artKey)?.blob;
+      if (blob && !meta.hasCommunityCss && parked.length < 2) parked.push({meta,blob});
+    }
+  }
+  function restore() {
+    const saved = parked;
+    parked = [];
+    if (!preferences.current().enabled || !saved.length) return;
+    const art = new Map(), themes = new Map();
+    for (const {meta,blob} of saved) {
+      if (!art.has(meta.artKey)) art.set(meta.artKey, {blob,url:win.URL.createObjectURL(blob),mime:blob.type,byteLength:blob.size});
+      themes.set(meta.id,meta);
+    }
+    win[artSlot] = art;
+    win[themeSlot] = themes;
+  }
   function revoke() {
+    if (win[stateKey]) park();
     const oldRoot = owner?.view.root;
     owner = null;
     win.__CODEX_DREAM_SKIN_DISABLED__ = true;
@@ -190,7 +218,7 @@ function installHostModeGuard(win, mount, revision, contract, disk, protocol) {
       }
       const permit = owner;
       if (!hasOwnership(permit)) return { installed: false, identity: "unknown" };
-      try { return mount(preferences, () => hasOwnership(permit)); }
+      try { if (!win[stateKey]) restore(); return mount(preferences, () => hasOwnership(permit)); }
       catch (error) {
         revoke();
         throw error;
@@ -278,6 +306,7 @@ function installHostModeGuard(win, mount, revision, contract, disk, protocol) {
   function dispose() {
     if (disposed) return;
     disposed = true;
+    parked = [];
     generation++;
     transaction?.lifetime.abort();
     lifetime.abort();
@@ -347,6 +376,7 @@ function installHostModeGuard(win, mount, revision, contract, disk, protocol) {
     syncPreference(value) {
       const intent = preferences.pending();
       if (!preferences.receive(value)) return false;
+      if (!preferences.current().enabled) parked = [];
       if (api.isMounted()) win[stateKey]?.syncWallpaperEnabled?.(preferences.current().enabled);
       confirmFromDisk(intent, value);
       return true;
@@ -368,6 +398,7 @@ function installHostModeGuard(win, mount, revision, contract, disk, protocol) {
       const intent = preferences.pending();
       const received = preferences.receive(nextDisk);
       const refresh = revision !== nextRevision || before !== preferences.current().enabled;
+      if (refresh) parked = [];
       revision = nextRevision;
       const result = reconcile(refresh);
       if (received) confirmFromDisk(intent, nextDisk);

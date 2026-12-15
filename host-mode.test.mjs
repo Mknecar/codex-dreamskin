@@ -771,3 +771,18 @@ test("preview must never receive opaque dialog paint while normal dialog keeps i
  assert.equal(normal.dataset.dsPart,"dialog");assert.equal(image.dataset.dsPart,undefined);
 });
 
+
+test("offline Codex dark switch after protected page restores both art sources without a Watcher",async t=>{
+ const f=setup(t); let shell="light"; f.win.electronBridge.getSystemThemeVariant=()=>shell;
+ const payload=loaded.payload.replace(/"autoMode":"[^"]+"/g,'"autoMode":"codex"').replaceAll('"autoAppearance":false','"autoAppearance":true');
+ f.setSurface("codex","/local/a");f.apply(payload);await settle();f.assertOn();
+ const st=f.win[stateKey];
+ st.preloadArt("night-fixture","image/png",loaded.artBase64,{id:"test-night",appearance:"dark",artKey:"night-fixture"});
+ assert.equal(st.getDiagnostics().artCacheKeys.length,2);
+ f.setSurface("settings","/settings");await settle();f.assertClean();
+ shell="dark";f.setSurface("codex","/local/b");await settle();f.assertOn();
+ assert.equal(f.win[stateKey].getDiagnostics().themeId,"test-night");
+ f.setSurface("chat","/");await settle();f.assertClean();
+ shell="light";f.setSurface("codex","/local/c");await settle();f.assertOn();
+ assert.equal(f.win[stateKey].getDiagnostics().themeId,"guard-fixture");
+});
