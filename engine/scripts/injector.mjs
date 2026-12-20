@@ -960,8 +960,8 @@ async function loadCounterpartThemeBundle(themeId, activeThemeDir, preferencesPa
 
 function buildPayloadFromTemplate(template, payloadValues) {
   const payload = template.replace(
-    /__DREAM_SKIN_(CSS|ART|THEME|VERSION|STYLE_REVISION|PAYLOAD_REVISION|VIDEO|SELECTORS|TEMPLATE_REVISION|WALLPAPER_PREFERENCE)_JSON__/g,
-    (_placeholder, key) => JSON.stringify(payloadValues[key]),
+    /__DREAM_SKIN_(CSS|ART|HAS_ART|THEME|VERSION|STYLE_REVISION|PAYLOAD_REVISION|VIDEO|SELECTORS|TEMPLATE_REVISION|WALLPAPER_PREFERENCE)_JSON__/g,
+    (_placeholder, key) => JSON.stringify(key === "HAS_ART" ? Boolean(payloadValues.ART) : payloadValues[key]),
   );
   if (/__DREAM_SKIN_[A-Z0-9_]+_JSON__/.test(payload)) {
     throw new Error("Payload placeholders were not fully replaced");
@@ -1022,7 +1022,7 @@ ${preferenceRenderer}
 return (${hostGuard.trim()})(window, (wallpaperPreference, canWrite) => (
 ${renderer}
 ), __DREAM_SKIN_PAYLOAD_REVISION_JSON__, ${JSON.stringify(contract)},
-__DREAM_SKIN_WALLPAPER_PREFERENCE_JSON__, protocol);
+__DREAM_SKIN_WALLPAPER_PREFERENCE_JSON__, protocol, __DREAM_SKIN_HAS_ART_JSON__);
 })((${protocol})())`;
   const combinedCss = loadedTheme.safeCssRuntime
     ? `${css}\n${loadedTheme.safeCssRuntime}\n` : css;
@@ -2337,9 +2337,93 @@ async function runActiveWatch(options, { transport, active: allowGeneration, sig
   const sessionStates = new Map();
   const earlyScripts = new Map();
   const ownedSessions = new WeakSet();
+  // Page registrations are DevTools-session scoped. A disconnected socket
+  // cannot remove one of its old opaque ids via a different connection.
+  // Keep the renderer ownership debt until a verified handoff or cleanup.
+  const detached = new Map();
+  const transportLosses = new Map();
+  const isClosedTransport = session => session.closed && session.ws.readyState === WebSocket.CLOSED;
+  const lossTimestamps = new Map();
+  const unverifiedLists = new Map();
+  const verifiedList = async () => {
+    const raw = await fetchCdpJson(options.port, "/json/list");
+    const { browserId } = await fetchBrowserVersion(options.port, 1500);
+    if (browserId !== options.browserId || !Array.isArray(raw) ||
+        raw.some(t => !t || typeof t.id !== "string" || !t.id)) {
+      throw new CdpIdentityMismatchError("Unverified target inventory during transport recovery");
+    }
+    return raw;
+  };
+  async function verifyTransport(target) {
+    const matches = (await verifiedList()).filter(t => t.id === target.id);
+    if (!matches.length) return "absent";
+    if (matches.length !== 1 || !isValidCdpPageTarget(matches[0], options.port) ||
+        matches[0].webSocketDebuggerUrl !== target.webSocketDebuggerUrl) {
+      throw new CdpIdentityMismatchError("Target identity changed during transport recovery");
+    }
+    return "current";
+  }
+  async function hasReconnectProof(session) {
+    return await session.evaluate(`(() => {
+      const expectedGeneration = ${JSON.stringify(generationId)};
+      const current = window.__CODEX_DREAM_SKIN_WATCH_GENERATION__;
+      return location.protocol === "app:" && window.top === window &&
+        (current === expectedGeneration || (current === undefined &&
+          !window.__CODEX_DREAM_SKIN_HOST_GUARD__ && !window.__CODEX_DREAM_SKIN_STATE__ &&
+          !document.getElementById("dream-skin-wallpaper-layer")));
+    })()`, 1800, true) === true;
+  }
+  async function confirmedGone(target) {
+    if (await verifyTransport(target) !== "absent") return false;
+    await delay(250);
+    return await verifyTransport(target) === "absent";
+  }
+  function retireClosedTarget(id) {
+    detached.delete(id);
+    lossTimestamps.delete(id);
+    unverifiedLists.delete(id);
+    transportLosses.delete(id);
+    targetFailures.delete(id);
+    console.log(`[dream-skin] ${new Date().toISOString()} verified closed target ${id}`);
+  }
+  async function staleListing(target) {
+    if (await verifyTransport(target) === "current") return false;
+    // /json/list is a snapshot. A target may legitimately close after that
+    // snapshot or during the probe. Never transfer its ownership on one miss.
+    await delay(250, undefined, {signal}).catch(() => {});
+    if (active() && !identityAnchor.closed && await verifyTransport(target) === "absent")
+      retireClosedTarget(target.id);
+    return true;
+  }
+  async function finishDetached(target) {
+    let replacement;
+    try {
+      if (await verifyTransport(target) === "absent") return await confirmedGone(target);
+      // Cleanup only. Never register scripts, change preferences or mount here.
+      replacement = await connectTarget(target, options.port);
+      if (await verifyTransport(target) !== "current" || !await hasReconnectProof(replacement)) return false;
+      return await removeFromSession(replacement, true, generationId) === true &&
+        await verifyRemovedSession(replacement) === true;
+    } finally { replacement?.close(); }
+  }
   const fallbackTimers = new Set();
   const releaseSession = async (session) => {
     await Promise.allSettled([...session.earlyOperations]);
+    if (session.closed && session.ws.readyState === WebSocket.CLOSING) {
+      // An error can precede the close event. An unconfirmed socket is
+      // never eligible for script id retirement or same-page handoff.
+      await new Promise(resolve => {
+        const done = () => { clearTimeout(timer); session.ws.removeEventListener("close", done); resolve(); };
+        const timer = setTimeout(done, 450);
+        session.ws.addEventListener("close", done, { once: true });
+      });
+    }
+    if (isClosedTransport(session) && ownedSessions.has(session)) {
+      detached.set(session.target.id, session.target);
+      if (!lossTimestamps.has(session.target.id)) lossTimestamps.set(session.target.id, performance.now());
+      session.close();
+      return;
+    }
     let released = !session.earlyReceiptMissing;
     for (const identifier of session.earlyScripts) {
       if (!await removeEarlyPayload(session, identifier, true)) released = false;
@@ -2514,6 +2598,58 @@ async function runActiveWatch(options, { transport, active: allowGeneration, sig
     ).catch(() => {});
   };
 
+  // A sent key is not a cache receipt. The renderer may have discarded
+  // both images while OFF, or while a protected page owned the window.
+  // Verify on demand only. A previous receipt cannot authorize a new view.
+  const imageTransfers = new WeakMap();
+  async function reconcileImage(id, session, bundle, forceMeta) {
+    const frame = sessionStates.get(id);
+    const payload = loadedPayload;
+    const revision = payload?.theme?.wallpaperPreference;
+    const current = () => active() && !session.closed && sessions.get(id) === session &&
+      frame && sessionStates.get(id) === frame && loadedPayload === payload &&
+      payload?.theme?.wallpaperEnabled !== false && payload?.theme?.wallpaperPreference === revision;
+    if (!current()) return false;
+    const key = JSON.stringify(bundle.artKey);
+    const themeId = bundle.peerThemeMeta?.id;
+    const metaJson = JSON.stringify(bundle.peerThemeMeta ?? null);
+    const stamp = key + ":" + metaJson;
+    let requests = imageTransfers.get(session);
+    if (!requests) { requests = new Map(); imageTransfers.set(session, requests); }
+    const pending = requests.get(stamp);
+    if (pending && pending.frame === frame && pending.revision === revision && pending.payload === payload) {
+      return await pending.promise && current();
+    }
+    const gate = `
+      const s = window.__CODEX_DREAM_SKIN_STATE__, g = window.__CODEX_DREAM_SKIN_HOST_GUARD__;
+      if (window.__CODEX_DREAM_SKIN_WATCH_GENERATION__ !== ${JSON.stringify(generationId)} ||
+          !s?.wallpaperEnabled || !g?.preferences.current().enabled || !g.isMounted()) return false;
+    `;
+    const promise = (async () => {
+      const proof = await session.evaluate(`(() => { ${gate}
+        return { warm: s.hasArtKey(${key}),
+          paired: window.__CODEX_DREAM_SKIN_PEER_THEMES__?.get(${JSON.stringify(themeId ?? null)})?.artKey === ${key},
+          generation: g.generationForArt?.() };
+      })()`, 3000).catch(() => null);
+      if (!current() || !proof || !Number.isSafeInteger(proof.generation)) return false;
+      const matching = proof.paired && frame.peerMetaStamps.get(themeId) === metaJson;
+      if (!(proof.warm && matching && !forceMeta)) {
+        const confirmed = await session.evaluate(`(() => { ${gate}
+          if (g.generationForArt() !== ${proof.generation}) return false;
+          return s.preloadArt(${key}, ${JSON.stringify(bundle.mime)}, ${proof.warm ? "null" : JSON.stringify(bundle.base64)}, ${metaJson}) &&
+            s.hasArtKey(${key});
+        })()`, 15000).catch(() => false);
+        if (confirmed !== true || !current()) return false;
+      }
+      frame.artKeys.add(bundle.artKey);
+      if (themeId) frame.peerMetaStamps.set(themeId, metaJson);
+      return true;
+    })();
+    requests.set(stamp, {promise, frame, payload, revision});
+    try { return await promise; }
+    finally { if (requests.get(stamp)?.promise === promise) requests.delete(stamp); }
+  }
+
   // OFF->ON 懒加载补图（命中内存/LRU 零重复读盘），供壁纸开关恢复与 __CODEX_DREAM_SKIN_REQUEST_ART__ 共用。
   const hydrateSessionArt = async (id, session, requestedThemeId = null, requestedArtKey = null) => {
     if (stopping || !active() || !session || session.closed || !sessions.has(id) || !loadedPayload) {
@@ -2541,18 +2677,15 @@ async function runActiveWatch(options, { transport, active: allowGeneration, sig
     if (!bundle?.artKey || !bundle.base64) {
       return { ok: false, error: "art-bundle-not-found", themeId: targetThemeId };
     }
-    const metaJson = bundle.peerThemeMeta ? JSON.stringify(bundle.peerThemeMeta) : "null";
-    const ok = await session.evaluate(
-      `Boolean(window.__CODEX_DREAM_SKIN_STATE__?.preloadArt?.(${JSON.stringify(bundle.artKey)}, ${JSON.stringify(bundle.mime)}, ${JSON.stringify(bundle.base64)}, ${metaJson}))`,
-      15000,
-    ).catch(() => false);
-    if (ok) {
-      const st = sessionStates.get(id);
-      if (st) {
-        st.artKeys.add(bundle.artKey);
-        if (bundle.peerThemeMeta?.id) st.peerMetaStamps.set(bundle.peerThemeMeta.id, metaJson);
+    const pref = loadedPayload?.theme?.wallpaperPreference;
+    const recipe = loadedPayload;
+    for (const backoff of [0, 160, 500]) {
+      if (backoff) await delay(backoff, undefined, { signal }).catch(() => {});
+      if (!active() || session.closed || sessions.get(id) !== session || loadedPayload !== recipe ||
+          loadedPayload?.theme?.wallpaperPreference !== pref || loadedPayload?.theme?.wallpaperEnabled === false) break;
+      if (await reconcileImage(id, session, bundle, true)) {
+        return { ok: true, error: null, themeId: bundle.peerThemeMeta?.id ?? targetThemeId };
       }
-      return { ok: true, error: null, themeId: bundle.peerThemeMeta?.id ?? targetThemeId };
     }
     return { ok: false, error: "renderer-preload-failed", themeId: targetThemeId };
   };
@@ -2579,27 +2712,8 @@ async function runActiveWatch(options, { transport, active: allowGeneration, sig
           const bundle = await loadCounterpartThemeBundle(counterpartId, options.themeDir, prefPath);
           if (!bundle || !bundle.peerThemeMeta || stopping || !active() || session.closed || !sessions.has(id)) return;
           if (loadedPayload?.theme?.wallpaperEnabled === false) return;
-          const state = sessionStates.get(id);
-          const metaJson = JSON.stringify(bundle.peerThemeMeta);
-          const hasArt = Boolean(state?.artKeys.has(bundle.artKey));
-          const sameMeta = state?.peerMetaStamps?.get(bundle.peerThemeMeta.id) === metaJson;
-          if (hasArt && sameMeta && !forceMeta) return;
-          let ok = await session.evaluate(
-            `Boolean(window.__CODEX_DREAM_SKIN_STATE__?.preloadArt?.(${JSON.stringify(bundle.artKey)}, ${JSON.stringify(bundle.mime)}, ${hasArt ? "null" : JSON.stringify(bundle.base64)}, ${metaJson}))`,
-            15000,
-          ).catch(() => false);
-          if (!ok && hasArt && !stopping && active() && !session.closed && sessions.has(id)) {
-            // 若渲染器 ART_CACHE 已被重置，自动回退一次带 4K 字节的完整预热。
-            ok = await session.evaluate(
-              `Boolean(window.__CODEX_DREAM_SKIN_STATE__?.preloadArt?.(${JSON.stringify(bundle.artKey)}, ${JSON.stringify(bundle.mime)}, ${JSON.stringify(bundle.base64)}, ${metaJson}))`,
-              15000,
-            ).catch(() => false);
-          }
-          const latestState = sessionStates.get(id);
-          if (ok && latestState) {
-            latestState.artKeys.add(bundle.artKey);
-            latestState.peerMetaStamps.set(bundle.peerThemeMeta.id, metaJson);
-          } else if (!ok && retryCount < 6 && !stopping && active() && !session.closed && sessions.has(id)) {
+          const ok = await reconcileImage(id, session, bundle, forceMeta);
+          if (!ok && retryCount < 6 && active() && !session.closed && sessions.get(id) === session && !preloadTimers.has(id)) {
             // H-7：渲染器仍在挂载过渡期时有界重试（最多 6 次 × 500ms），保证重载后 ART_CACHE & PEER_THEMES 稳定收敛至 2。
             scheduleCounterpartArtPreload(id, session, {
               delayMs: 500,
@@ -3435,6 +3549,7 @@ async function runActiveWatch(options, { transport, active: allowGeneration, sig
       if (payloadChanged) {
         for (const [id, session] of sessions) {
           if (!active()) break;
+          if (session.closed) continue;
           try {
             await deliverLivePayloadToSession(id, session, loadedPayload);
             if (loadedPayload.theme.wallpaperEnabled !== false) {
@@ -3453,6 +3568,9 @@ async function runActiveWatch(options, { transport, active: allowGeneration, sig
       }
 
       const activeIds = new Set(targets.map((target) => target.id));
+      for (const id of transportLosses.keys()) {
+        if (!activeIds.has(id) && !detached.has(id)) transportLosses.delete(id);
+      }
       for (const id of targetFailures.keys()) {
         if (!activeIds.has(id)) targetFailures.delete(id);
       }
@@ -3465,6 +3583,27 @@ async function runActiveWatch(options, { transport, active: allowGeneration, sig
           cleanupSessionTracking(id);
           sessions.delete(id);
           targetFailures.delete(id);
+          if (detached.has(id)) {
+            const now = performance.now();
+            const losses = (transportLosses.get(id) || []).filter(at => now - at < 60000);
+            losses.push(now);
+            transportLosses.set(id, losses);
+            console.log(`[dream-skin] ${new Date().toISOString()} disconnected target ${id} attempts=${losses.length}`);
+            if (losses.length > 5) { safePause("transport-flapping"); break; }
+            if (losses.length > 1) rejectTarget(session.target, 200 * 2 ** (losses.length - 2));
+          }
+        }
+      }
+      for (const [id, target] of detached) {
+        if (!active() || identityAnchor.closed) break;
+        if (!activeIds.has(id)) {
+          if (await confirmedGone(target).catch(() => false)) {
+            retireClosedTarget(id);
+          } else if (active()) {
+            const count = (unverifiedLists.get(id) || 0) + 1;
+            unverifiedLists.set(id, count);
+            if (count >= 4) { safePause("detached-target-unverified"); break; }
+          }
         }
       }
 
@@ -3476,11 +3615,24 @@ async function runActiveWatch(options, { transport, active: allowGeneration, sig
         let session;
         let earlyScriptId = null;
         try {
+          const prior = detached.get(target.id);
+          if (prior && target.webSocketDebuggerUrl !== prior.webSocketDebuggerUrl) {
+            throw new CdpIdentityMismatchError("Reattach blocked by target verification");
+          }
+          if (prior && await staleListing(prior)) continue;
+          if (!active() || identityAnchor.closed) break;
           session = await connectTarget(target, options.port, active);
           if (identityAnchor.closed) throw new CdpIdentityMismatchError("Original CDP browser identity closed");
           const isColdStartWindow = sessions.size === 0 && (Date.now() - watcherStartedAt) < 45000;
           const probe = await waitForCodexProbe(session, sessions.size > 0 ? 150 : 1200);
+          if (!active() || identityAnchor.closed) throw new Error("Transport closed during probe");
+          if (prior && await staleListing(prior)) { session.close(); continue; }
+          if (prior && (!await hasReconnectProof(session) ||
+              !active() || identityAnchor.closed)) {
+            throw new CdpIdentityMismatchError("Reattach denied for a different renderer owner");
+          }
           if (!probe?.codex) {
+            if (prior) throw new Error("Reattach awaiting verified workspace");
             if (probe?.excludedPetSurface) {
               if (!await cleanupExcludedSurface(session)) {
                 throw new Error("Excluded Pet surface cleanup did not verify");
@@ -3736,10 +3888,17 @@ async function runActiveWatch(options, { transport, active: allowGeneration, sig
             peerMetaStamps: new Map(),
           });
           session.ws.addEventListener("close", () => {
+            if (sessions.get(target.id) !== session) return;
             cleanupSessionTracking(target.id);
             if (!stopping) wakeWatchLoop();
           }, { once: true });
           sessions.set(target.id, session);
+          if (detached.delete(target.id)) {
+            const elapsed = Math.round(performance.now() - lossTimestamps.get(target.id));
+            lossTimestamps.delete(target.id);
+            unverifiedLists.delete(target.id);
+            console.log(`[dream-skin] ${new Date().toISOString()} restored target ${target.id} same-generation elapsedMs=${elapsed}`);
+          }
           {
             const currentPreference = loadedPayload.theme.wallpaperPreference;
             session.evaluate(`(() => {
@@ -3762,6 +3921,11 @@ async function runActiveWatch(options, { transport, active: allowGeneration, sig
         } catch (error) {
           if (session) await releaseSession(session);
           cleanupSessionTracking(target.id);
+          if (active() && detached.has(target.id) && !identityAnchor.closed &&
+              (error instanceof CdpIdentityMismatchError || (targetFailures.get(target.id)?.failures ?? 0) >= 4)) {
+            safePause("transport-recovery-unverified");
+            break;
+          }
           if (identityAnchor.closed || error instanceof CdpIdentityMismatchError) break;
           rejectTarget(target, 2500, error);
         }
@@ -3778,7 +3942,10 @@ async function runActiveWatch(options, { transport, active: allowGeneration, sig
           resolve();
         };
         wakeLoop = done;
-        const idleDelayMs = (sessions.size > 0)
+        const idleDelayMs = detached.size
+          ? Math.min(10000, Math.max(250, Math.min(...[...detached.keys()].map(id =>
+            (targetFailures.get(id)?.until ?? (Date.now() + 1500)) - Date.now()))))
+          : (sessions.size > 0)
           ? 10000
           : ((Date.now() - watcherStartedAt) < 45000 ? 500 : 1500);
         timer = setTimeout(done, idleDelayMs);
@@ -3804,6 +3971,16 @@ async function runActiveWatch(options, { transport, active: allowGeneration, sig
     fallbackTimers.clear();
     identityAnchor.close();
     for (const session of sessions.values()) await releaseSession(session);
+    for (const [id, target] of detached) {
+      if (!await finishDetached(target).catch(() => false)) {
+        incompleteTeardown = true;
+        console.error(`[dream-skin] detached target cleanup unverified ${id}`);
+      }
+    }
+    detached.clear();
+    transportLosses.clear();
+    unverifiedLists.clear();
+    lossTimestamps.clear();
     await Promise.allSettled([prefFlushPromise, prefWriteChain, appearanceThemeSyncQueue]);
     if (incompleteTeardown) process.exitCode = 4;
     earlyScripts.clear();

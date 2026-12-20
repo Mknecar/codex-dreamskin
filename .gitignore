@@ -9,3 +9,8 @@ images/
 Thumbs.db
 my-theme/
 local-state/
+.watch-test-*/
+.visual-test-*/
+runtime-data/
+evidence/
+*.jsonl

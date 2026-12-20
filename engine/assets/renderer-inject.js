@@ -305,7 +305,10 @@
   };
 
   let currentArtKey = typeof THEME.artKey === "string" ? THEME.artKey : "";
-  const initialArtEntry = resolveArtEntry(currentArtKey, artDataUrl);
+  // A remount can still hold an older full ON recipe. OFF can reuse a warm
+  // pair within the existing idle budget but must never decode that recipe.
+  if (wallpaperPreference.current().enabled) delete getArtCache().offUntil;
+  const initialArtEntry = resolveArtEntry(currentArtKey, wallpaperPreference.current().enabled ? artDataUrl : null);
   let artBlob = initialArtEntry?.blob ?? null;
   let artUrl = initialArtEntry?.url ?? "";
   registerPeerTheme(THEME);
@@ -1081,7 +1084,8 @@
     const routePath = readCurrentRoutePath();
     const routeType = routePageTypes.get(routePath.split("/", 2)[1]);
     if (routeType) return routeType;
-    const activePage = queryAll('[data-app-shell-active-page="true"]')[0] ?? null;
+    const activePages = queryAll('[data-app-shell-active-page="true"]');
+    const activePage = activePages.find(p => p.hasChildNodes() && !p.closest('[data-app-shell-active-page="false"],[hidden],[inert],[aria-hidden="true"]')) ?? activePages[0] ?? null;
     const activeHas = (selector) => activePage
       ? activePage.matches(selector) || Boolean(activePage.querySelector(selector))
       : queryAll(selector).length > 0;
@@ -1729,10 +1733,11 @@
 
   let pickerFault = false;
   const isolatePicker = (operation) => {
-    if (pickerFault) return;
+    if (pickerFault || canWrite.picker?.() === false) return;
     try { return operation(); }
     catch (error) {
       pickerFault = true;
+      window.__CODEX_DREAM_SKIN_HOST_GUARD__?.pickerError?.();
       try { cleanupNativeModelPicker(); } catch {}
       console.warn("[DreamSkin] picker unavailable for this view", error?.name);
     }
@@ -2004,7 +2009,7 @@
     load();
   };
 
-  // --- 全局壁纸开关、4K 缓存闲置回收、诚实写盘回执与统一顶栏工具栏（AGY-Grade Overhaul） ---
+  // 壁纸开关、缓存回收、持久化回执与顶栏控件。
   const WP_STORAGE_KEY = "__CODEX_DREAM_SKIN_WALLPAPER_SETTINGS__";
   const LEGACY_WP_ENTRY_ID = "dream-skin-wallpaper-entry";
   const LEGACY_WP_MODAL_ID = "dream-skin-wallpaper-modal-backdrop";
@@ -2226,6 +2231,7 @@
   const evictArtCacheIfIdleOff = () => {
     idleOffEvictTimer = null;
     if (wallpaperEnabled || window[DISABLED_KEY] || window[STATE_KEY]?.installToken !== installToken) return;
+    window[STATE_KEY].idleOffEvictTimer = null;
     const cache = window[ART_CACHE_KEY];
     if (cache instanceof Map && cache.size > 0) {
       for (const entry of cache.values()) {
@@ -2242,7 +2248,13 @@
 
   const scheduleIdleOffEvict = () => {
     cancelIdleOffEvictTimer();
-    idleOffEvictTimer = setTimeout(evictArtCacheIfIdleOff, IDLE_OFF_EVICT_MS);
+    const cache = getArtCache();
+    if (!cache.size) return;
+    // The compressed pair and its OFF deadline outlive a local renderer
+    // rebuild together. A new view cannot extend an existing 60 s budget.
+    const now = performance.now();
+    if (!Number.isFinite(cache.offUntil)) cache.offUntil = now + IDLE_OFF_EVICT_MS;
+    idleOffEvictTimer = setTimeout(evictArtCacheIfIdleOff, Math.max(0, cache.offUntil - now));
     if (window[STATE_KEY]?.installToken === installToken) {
       window[STATE_KEY].idleOffEvictTimer = idleOffEvictTimer;
     }
@@ -2379,6 +2391,45 @@
     document.getElementById(POPOVER_OVERLAY_ID)?.getAttribute("data-open") === "true"
   );
 
+  // A host can remove the dedicated background repeatedly in one update.
+  // Paint the exact same static recipe only while its child node is missing.
+  // No second image, persistent selector, extra observer or host style edit.
+  let emergencyRule = null;
+  let paintRecipe = null;
+  function clearLossPaint() {
+    if (!emergencyRule) return;
+    const {sheet,rule,index} = emergencyRule;
+    emergencyRule = null;
+    const at = sheet.cssRules[index] === rule ? index : Array.prototype.indexOf.call(sheet.cssRules,rule);
+    if (at >= 0) sheet.deleteRule(at);
+  }
+  function coverLoss() {
+    const sheet = styleSheet;
+    if (!paintRecipe || !wallpaperEnabled || !artUrl || videoDataUrl || !document.body ||
+        !sheet || !styleRegistry.has(sheet) || !document.adoptedStyleSheets.includes(sheet) ||
+        document.getElementById(WP_LAYER_ID) || !isAlive()) return false;
+    if (emergencyRule) return clearLossPaint;
+    // Native pseudo-elements are never replaced. Restrict to an explicitly
+    // owned workspace. CSS values come from the renderer, never removed nodes.
+    const selector = ':where(html[data-dream-skin="active"][data-dream-wallpaper="on"][data-dream-surface="workspace"][data-dream-has-wallpaper-layer="true"] > body:not(:has(> #dream-skin-wallpaper-layer)))::before';
+    try {
+      const prior = window.getComputedStyle(document.body,"::before");
+      if (prior.content !== "none" || prior.animationName !== "none" ||
+          !window.CSS?.supports?.("selector(body:not(:has(> #dream-skin-wallpaper-layer)))") ||
+          !isAlive()) return false;
+      const index = sheet.insertRule(selector + ' { position:fixed; inset:-1px; z-index:-1; pointer-events:none; background-repeat:no-repeat; }',sheet.cssRules.length);
+      const rule = sheet.cssRules[index];
+      emergencyRule = {sheet,rule,index};
+      Object.assign(rule.style,paintRecipe);
+      rule.style.content = '""';
+      metrics.lossCovers = (metrics.lossCovers || 0)+1;
+      return clearLossPaint;
+    } catch (error) {
+      clearLossPaint();
+      metrics.lossCoverErrors = (metrics.lossCoverErrors || 0)+1;
+      return false;
+    }
+  }
   // 全量守卫写入：稳定态 0 次冗余 setProperty；壁纸关闭时卸载固定背景层（0 额外 GPU 合成层）。
   const applyWallpaperSettings = (settings = wpSettings) => {
     if (!isAlive()) return;
@@ -2389,6 +2440,8 @@
     setAttribute(root, "data-dream-wallpaper", wallpaperEnabled ? "on" : "off");
 
     if (!wallpaperEnabled) {
+      clearLossPaint();
+      paintRecipe = null;
       metrics.staticArtComposite = false;
       setStyleProperty(root, "--ds-we-root-tint", "none");
       removeAttribute(root, "data-dream-has-wallpaper-layer");
@@ -2495,8 +2548,12 @@
         setElStyle(layerEl, "backgroundImage", layerBg);
         setElStyle(layerEl, "backgroundPosition", layerPos);
         setElStyle(layerEl, "backgroundSize", layerSz);
+        paintRecipe = !videoDataUrl && artUrl ? {
+          backgroundImage:layerBg, backgroundPosition:layerPos, backgroundSize:layerSz, filter:mediaFilter
+        } : null;
       }
       setElStyle(layerEl, "filter", mediaFilter);
+      clearLossPaint();
     }
     syncWallpaperControlsState(activeShell);
   };
@@ -3177,6 +3234,7 @@
 
     if (enabled) {
       cancelIdleOffEvictTimer();
+      delete getArtCache().offUntil;
       // 命中温热 ART_CACHE 直接复用零解码；若冷启 OFF 或 60s 闲置已回收则向 Watcher 懒请求 4K 原图。
       if (currentArtKey && hasArtKey(currentArtKey)) {
         const cached = resolveArtEntry(currentArtKey, null);
@@ -3734,7 +3792,7 @@
     if (typeof THEME.wallpaperEnabled === "boolean") {
       wallpaperEnabled = THEME.wallpaperEnabled;
       persistWallpaperEnabledToLocal(wallpaperEnabled);
-      if (wallpaperEnabled) cancelIdleOffEvictTimer();
+      if (wallpaperEnabled) { cancelIdleOffEvictTimer(); delete getArtCache().offUntil; }
       else scheduleIdleOffEvict();
     }
     if (nextArtEntry) {
@@ -3806,7 +3864,7 @@
     try {
       let artEntry = null;
       if (typeof key === "string" && key) {
-        if (typeof base64 === "string" && base64.length > 0) {
+        if (wallpaperEnabled && wallpaperPreference.current().enabled && typeof base64 === "string" && base64.length > 0) {
           artEntry = storeArtInCache(key, mime || "image/webp", base64);
         } else if (hasArtKey(key)) {
           artEntry = resolveArtEntry(key, null);
@@ -4057,7 +4115,7 @@
     const nextWallpaperEnabled = wallpaperPreference.current().enabled;
     const nextArtKey = typeof nextTheme.artKey === "string" ? nextTheme.artKey : "";
     let nextArtEntry = null;
-    if (typeof patch.artDataUrl === "string" && patch.artDataUrl.length > 0) {
+    if (nextWallpaperEnabled && typeof patch.artDataUrl === "string" && patch.artDataUrl.length > 0) {
       nextArtEntry = resolveArtEntry(nextArtKey, patch.artDataUrl);
     } else if (nextArtKey) {
       if (hasArtKey(nextArtKey)) {
@@ -4166,6 +4224,8 @@
 
   // --- 完整清理与热切换资源管理（0 残留 observer / listener / timer / Blob / DOM / global） ---
   const cleanup = (options = {}) => {
+    clearLossPaint();
+    paintRecipe = null;
     const isHotSwap = options?.hotSwap === true;
     const state = window[STATE_KEY];
     const isActiveOwner = state?.installToken === installToken;
@@ -4342,11 +4402,15 @@
 
     const classParts = (value) => value.split(/\s+/).filter((t) => predicateClass.test(t)).sort().join(" ");
     partObserver = new MutationObserver((records) => {
-      if (!guardAliveOrTeardown()) return;
+      // Filtering records has no host effects. Do it before acquiring a write
+      // permit so streamed text and hover classes cannot force a page scan.
+      if (disposedSelf || window[STATE_KEY]?.installToken !== installToken) return;
       metrics.observerRecords += records.length;
+      // The document observer owns layer repair, including body replacement.
       let changed = false;
       let routeAttrChanged = false;
       let pickerAdded = false;
+      let lastMarkdown = null;
       for (const record of records) {
         // 属性记录没有新增节点。先排除无关 class，避免沿 DOM 祖先反复匹配选择器。
         if (record.type === "attributes") {
@@ -4368,6 +4432,11 @@
             if (classParts(oldVal) === classParts(curVal)) continue;
           }
         }
+        if (record.type === "childList" && record.target.nodeType === 1 &&
+            (record.target === lastMarkdown || record.target.closest(INERT_SUBTREE))) {
+          lastMarkdown = record.target;
+          continue;
+        }
         if (isInertRecord(record)) continue;
         changed = true;
         if (!pickerAdded && record.type === "childList") {
@@ -4381,6 +4450,7 @@
           }
         }
       }
+      if ((!changed && !pickerAdded) || !guardAliveOrTeardown()) return;
       if (pickerAdded) augmentNativeModelPicker();
       if (routeAttrChanged) scheduleImmediateRouteEnsure();
       else if (changed) scheduleEnsure({ scope: true, parts: true }, 200);
@@ -4434,6 +4504,13 @@
   visibilitySyncHandler = () => {
     if (!guardAliveOrTeardown()) return;
     if (document.hidden) return;
+    if (wallpaperEnabled && document.body) {
+      const layer = document.getElementById(WP_LAYER_ID);
+      if (layer?.style.opacity === "0") layer.style.removeProperty("opacity");
+      if (!layer || !layer.style.backgroundImage || layer.style.backgroundImage === "none") {
+        ensure({root:true});
+      }
+    }
     notifySystemAppearanceChangeIfNeeded();
     const emitted = notifyAppearanceChangeIfNeeded({ forceIfThemeMismatch: true });
     const root = document.documentElement;
@@ -4461,6 +4538,7 @@
     getDiagnostics,
     getToolbarState,
     getPageState,
+    coverLoss,
     openWallpaperPopover: () => toggleWallpaperSettingsModal(true),
     closeWallpaperPopover: () => toggleWallpaperSettingsModal(false),
     rootObserver,

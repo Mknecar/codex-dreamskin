@@ -1,1 +1,13 @@
-{"name":"codex-dreamskin","private":true,"scripts":{"test":"node --test host-mode.test.mjs"},"devDependencies":{"jsdom":"26.1.0"}}
+{
+  "name": "codex-dreamskin",
+  "private": true,
+  "scripts": {
+    "test": "node --test --test-concurrency=1 host-mode.test.mjs model-picker.test.mjs tests/watcher.test.mjs",
+    "test:ui": "node --test --test-concurrency=1 host-mode.test.mjs model-picker.test.mjs",
+    "test:watcher": "node --test tests/watcher.test.mjs",
+    "test:visual": "node tests/visual.mjs"
+  },
+  "devDependencies": {
+    "jsdom": "26.1.0"
+  }
+}

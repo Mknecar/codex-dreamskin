@@ -268,7 +268,7 @@ html[data-dream-skin="active"][data-dream-wallpaper="on"][data-dream-shell="dark
   color: #fb7185 !important;
 }
 
-/* 2B. Dots 页面（沈知棠：清除 y=90 实色断层，保留 orbit 人物与资料卡，气泡/胶囊输入高可读） */
+/* 2B. Dots 页面样式，保留原生人物、资料卡与输入控件。 */
 html[data-dream-skin="active"][data-dream-wallpaper="on"][data-dream-surface="dots"] :is(.messaging-root, .messaging-root :is(.thread-pane, .messages-scroll, [data-role="messages-scroll"])) {
   background: transparent !important;
   background-color: transparent !important;
@@ -1958,8 +1958,8 @@ html[data-dream-skin="active"][data-dream-wallpaper="on"][data-dream-surface="wo
   background-color: transparent !important;
   background-image: none !important;
 }
-html[data-dream-skin="active"][data-dream-wallpaper="on"][data-dream-surface="workspace"] [data-rail-home-surface="local-thread"][data-app-shell-active-page="true"] [class*="footer-"][class*="shiftWithTranscript-"].pointer-events-none::before,
-html[data-dream-skin="active"][data-dream-wallpaper="on"][data-dream-surface="workspace"] [data-rail-home-surface="local-thread"][data-app-shell-active-page="true"] [class*="footer-"][class*="shiftWithTranscript-"].pointer-events-none::after {
+html[data-dream-skin="active"][data-dream-wallpaper="on"][data-dream-surface="workspace"] [data-app-shell-active-page="true"] :is(:is([data-app-action-timeline-scroll],.thread-scroll-container) > .pointer-events-none:has(> [data-thread-scroll-footer]),[class*="footer-"][class*="shiftWithTranscript-"].pointer-events-none)::before,
+html[data-dream-skin="active"][data-dream-wallpaper="on"][data-dream-surface="workspace"] [data-app-shell-active-page="true"] :is(:is([data-app-action-timeline-scroll],.thread-scroll-container) > .pointer-events-none:has(> [data-thread-scroll-footer]),[class*="footer-"][class*="shiftWithTranscript-"].pointer-events-none)::after {
   background-color: transparent !important;
   background-image: none !important;
 }
@@ -1972,4 +1972,13 @@ html[data-dream-skin="active"][data-dream-wallpaper="on"][data-dream-surface="wo
   background-position: center, var(--ds-preview-position, center) !important;
   background-size: 100% 100%, var(--ds-preview-size, cover) !important;
   background-repeat: no-repeat !important;
+}
+
+/* 5187: a virtual transcript may retain a shorter estimate after an embedded
+   card expands. Keep its native estimate, but never clip the mounted rows. */
+html[data-dream-skin="active"][data-dream-surface="workspace"][data-dream-page="chat"]
+[data-app-shell-active-page="true"][data-rail-home-surface="local-thread"]
+.thread-scroll-container > [class*="scrollColumn-"] > [class*="transcriptContent-"]
+> .relative.flex.flex-col > .contents > .relative.shrink-0[style*="height"]:has(> .flex.flex-col) {
+  min-height: min-content;
 }

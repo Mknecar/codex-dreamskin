@@ -71,11 +71,23 @@ $others = @(Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" | Where-Ob
       ($_.CommandLine -match '(?i)injector[.]mjs' -and
         ($_.CommandLine -notmatch '(?i)--port(?:=|\\s)' -or $_.CommandLine -match '(?i)--port(?:=|\\s+)["'']?${port}(?:["'']|\\s|$)')))
 })
-if ($others.Count) { throw 'Another Watcher may control the production port' }
+if ($others.Count) { exit 71 }
 ${checkListener ? "" : "exit 0"}
-$listeners = @(Get-NetTCPConnection -LocalPort ${port} -State Listen)
-if ($listeners.Count -ne 1 -or $listeners[0].LocalAddress -ne '127.0.0.1') { throw 'Unexpected production listener' }
-$owner = $listeners[0].OwningProcess
+# Avoid the expensive NetTCPIP provider startup. Corroborate both address
+# families with the kernel listener snapshot and fail closed on disagreement.
+$endpoints = @([Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners() | Where-Object Port -eq ${port})
+if (!$endpoints.Count) {exit 74}
+if ($endpoints.Count -ne 1 -or $endpoints[0].Address.ToString() -ne '127.0.0.1') {exit 72}
+$lines = @(& "$env:SystemRoot\\System32\\netstat.exe" -ano)
+if ($LASTEXITCODE -ne 0) {exit 74}
+$listeners = @(foreach ($line in $lines) {
+  if ($line -match '^\\s*TCP\\s+(\\S+):${port}\\s+(?:0[.]0[.]0[.]0|\\[::\\]):0\\s+\\S+\\s+(\\d+)\\s*$') {
+    [pscustomobject]@{address=$Matches[1];pid=[int]$Matches[2]}
+  }
+})
+if (!$listeners.Count) {exit 74}
+if ($listeners.Count -ne 1 -or $listeners[0].address -ne '127.0.0.1') {exit 72}
+$owner = $listeners[0].pid
 $hostProcess = Get-CimInstance Win32_Process -Filter "ProcessId = $owner"
 $pkg = @(Get-AppxPackage -Name OpenAI.Codex)
 if ($pkg.Count -ne 1 -or $pkg[0].PackageFamilyName -ne 'OpenAI.Codex_2p2nqsd0c76g0' -or
@@ -84,13 +96,27 @@ if ($pkg.Count -ne 1 -or $pkg[0].PackageFamilyName -ne 'OpenAI.Codex_2p2nqsd0c76
     $hostProcess.ExecutablePath -ne (Join-Path $pkg[0].InstallLocation 'app/ChatGPT.exe') -or
     $hostProcess.Name -ne 'ChatGPT.exe' -or !$hostProcess.ExecutablePath -or
     !$hostProcess.ExecutablePath.StartsWith(($pkg[0].InstallLocation.TrimEnd('\\') + '\\'), [StringComparison]::OrdinalIgnoreCase)) {
-  throw 'Production listener is outside the registered Codex package'
+  exit 73
 }
 [pscustomobject]@{pid=$owner; packageVersion=$pkg[0].Version.ToString(); started=($hostProcess.CreationDate).ToUniversalTime().ToString('o')} | ConvertTo-Json -Compress
 `;
-  const { stdout } = await runFile("C:\\Program Files\\PowerShell\\7\\pwsh.exe",
-    ["-NoProfile", "-NonInteractive", "-Command", command], { windowsHide: true, timeout: 7000 });
-  return checkListener ? JSON.parse(stdout) : null;
+  try {
+    const { stdout } = await runFile("C:\\Program Files\\PowerShell\\7\\pwsh.exe",
+      ["-NoProfile", "-NonInteractive", "-Command", command], { windowsHide: true, timeout: 12000 });
+    if (!checkListener) return null;
+    const receipt = JSON.parse(stdout);
+    if (!Number.isSafeInteger(receipt?.pid) || receipt.pid <= 0 || !receipt.started || !receipt.packageVersion)
+      throw new Error("invalid receipt");
+    return receipt;
+  } catch (error) {
+    throw classifyProbeFailure(error);
+  }
+}
+
+export function classifyProbeFailure(error) {
+  const verdict = !error.killed && new Map([[71,"competing-watcher"],[72,"unexpected-listener"],[73,"untrusted-package"]]).get(error.code);
+  return Object.assign(new Error(verdict || (error.killed ? "host-probe-timeout" : "host-probe-unavailable")),
+    { identityDenied: Boolean(verdict) });
 }
 
 async function fingerprint(script) {
@@ -108,41 +134,91 @@ async function fingerprint(script) {
   return digest.digest("hex");
 }
 
+// Windows can recycle a PID while a stale receipt still exists. A new process
+// must postdate the last receipt and both process APIs must agree twice.
+async function verifyFormerProcess(pid, prior, status) {
+  const last = Date.parse(status.updatedAt);
+  if (process.platform !== "win32" || !Number.isSafeInteger(pid) || pid <= 0 ||
+      !Number.isSafeInteger(last) || last < Date.parse(prior.startedAt) || last > Date.now())
+    throw new Error("Invalid previous process timeline");
+  const {stdout} = await runFile("C:\\Program Files\\PowerShell\\7\\pwsh.exe",
+    ["-NoProfile","-NonInteractive","-Command", `
+      $ErrorActionPreference = "Stop"
+      $id0 = ${pid}
+      foreach ($round in 1,2) {
+        $a = @(Get-Process)
+        $b = @(Get-CimInstance Win32_Process)
+        if ($PID -notin $a.Id -or $PID -notin $b.ProcessId) {throw "Incomplete process inventory"}
+        $x = @($a | Where-Object Id -eq $id0)
+        $y = @($b | Where-Object ProcessId -eq $id0)
+        if ($x.Count -or $y.Count) {
+          if ($x.Count -ne 1 -or $y.Count -ne 1) {throw "Process identity unstable"}
+          $t = ([datetimeoffset]$x[0].StartTime).ToUnixTimeMilliseconds()
+          $u = ([datetimeoffset]$y[0].CreationDate).ToUnixTimeMilliseconds()
+          if ([math]::Abs($t-$u) -gt 1 -or [math]::Min($t,$u) -le ${last} + 1000) {throw "Prior process still possible"}
+        }
+        if ($round -eq 1) {Start-Sleep -Milliseconds 250}
+      }
+      "verified"
+    `], {windowsHide:true,timeout:10000});
+  if (stdout.trim() !== "verified") throw new Error("Unverified previous process");
+}
+
 // Both kernel locks must already be held. A dead PID alone is insufficient.
-async function retireDeadOwner(lockPath, statusPath, owner) {
+async function retireDeadOwner(lockPath, statusPath, owner, context) {
   if (!markerPresent(lockPath)) return null;
-  const blocked = new Error("Watcher ownership receipt already exists. Recovery requires a verified dead owner.");
-  if (!lstatSync(lockPath).isFile() || markerPresent(lockPath + ".stop")) throw blocked;
+  const blocked = () => new Error("Watcher ownership receipt already exists. Recovery requires a verified dead owner.");
+  if (!lstatSync(lockPath).isFile() || markerPresent(lockPath + ".stop")) throw blocked();
   const raw = await fs.readFile(lockPath, "utf8");
   const prior = JSON.parse(raw);
   if (!Number.isSafeInteger(prior.pid) || prior.pid <= 0 || prior.port !== owner.port ||
       prior.script !== owner.script || prior.executable !== owner.executable ||
       !/^[a-z0-9._-]{1,200}$/i.test(prior.browserId) ||
       !Number.isFinite(Date.parse(prior.startedAt)) || !Array.isArray(prior.argv) ||
-      !prior.argv.includes("--watch") || !/^[a-f0-9]{64}$/i.test(prior.sha256)) throw blocked;
-  try {
-    process.kill(prior.pid, 0);
-    throw blocked;
-  } catch (error) {
-    if (error.code !== "ESRCH") throw blocked;
+      !prior.argv.includes("--watch") || !/^[a-f0-9]{64}$/i.test(prior.sha256)) throw blocked();
+  let ambiguousPid = false;
+  try { process.kill(prior.pid, 0); ambiguousPid = true; }
+  catch (error) {
+    if (error.code === "EPERM") ambiguousPid = true;
+    else if (error.code !== "ESRCH") throw blocked();
   }
-  if (prior.version === "h3-c2") {
-    if (prior.sha256 !== "def0bba528e0c2d535e19b5673775938b8c9097d4342fc960959baf508e6362f" ||
-        prior.browserId === owner.browserId || !prior.argv.includes(prior.browserId)) throw blocked;
-  } else {
+  if (ambiguousPid && (!context.production || prior.version !== RELEASE)) throw blocked();
+  {
     const expectedArguments = [...owner.argv];
     const browserIndex = expectedArguments.indexOf("--browser-id");
-    if (browserIndex < 0 || browserIndex + 1 >= expectedArguments.length) throw blocked;
+    if (browserIndex < 0 || browserIndex + 1 >= expectedArguments.length) throw blocked();
     expectedArguments[browserIndex + 1] = prior.browserId;
-    if (prior.version !== RELEASE || !prior.runId || prior.engineHash !== owner.engineHash ||
-        prior.sha256 !== owner.sha256 || JSON.stringify(prior.argv) !== JSON.stringify(expectedArguments)) throw blocked;
-    const status = JSON.parse(await fs.readFile(statusPath, "utf8"));
+    if (prior.version !== RELEASE || !prior.runId || !prior.engineHash ||
+        prior.sha256 !== owner.sha256 || JSON.stringify(prior.argv) !== JSON.stringify(expectedArguments)) throw blocked();
+    const statusRaw = await fs.readFile(statusPath, "utf8");
+    const status = JSON.parse(statusRaw);
     if (status.runId !== prior.runId || status.pid !== prior.pid ||
         status.sha256 !== prior.sha256 || status.engineHash !== prior.engineHash ||
-        status.browserId !== prior.browserId || !["STARTING", "RECOVERING", "DORMANT", "READY", "ACTIVE"].includes(status.state) ||
-        ["activation-blocked", "safety-pause"].includes(status.reason)) throw blocked;
+        status.browserId !== prior.browserId) throw blocked();
+    // Only an identical, verified build can inherit a stale receipt.
+    if (prior.engineHash !== owner.engineHash) throw blocked();
+    if (ambiguousPid) await verifyFormerProcess(prior.pid, prior, status);
+    if (status.state === "EXITED" && status.reason === "cleanup-unverified-owner-receipt-retained") {
+      // Quarantine belongs to the old browser. Never bypass it in a live browser,
+      // on pause, or merely because a caller supplied a different browser ID.
+      const {production, probe, options, initialPause} = context;
+      const dir = path.dirname(lockPath);
+      const permit = () => !initialPause && !markerPresent(options.pauseFile) &&
+        !markerPresent(lockPath + ".stop") && !markerPresent(path.join(dir,"managed.stop"));
+      if (!permit() || prior.browserId === owner.browserId || status.script !== prior.script ||
+          status.version !== prior.version || status.event !== "watcher-lifecycle") throw blocked();
+      if (production) {
+        const host = await inspectProductionHost(owner.port);
+        const oldPid = status.hostPid;
+        if (!Number.isSafeInteger(oldPid) || oldPid <= 0 || oldPid === host.pid) throw blocked();
+        await verifyFormerProcess(oldPid, prior, status);
+      }
+      if (!await probe(permit) || !permit() ||
+          await fs.readFile(statusPath,"utf8") !== statusRaw) throw blocked();
+    } else if (!["STARTING", "RECOVERING", "DORMANT", "READY", "ACTIVE"].includes(status.state) ||
+        ["activation-blocked", "safety-pause"].includes(status.reason)) throw blocked();
   }
-  if (await fs.readFile(lockPath, "utf8") !== raw) throw blocked;
+  if (await fs.readFile(lockPath, "utf8") !== raw || markerPresent(lockPath + ".stop")) throw blocked();
   await fs.rename(lockPath, lockPath + ".retired-" + randomUUID());
   return prior.pid;
 }
@@ -178,7 +254,7 @@ export async function superviseWatcher(options, { script, probe, activate }) {
   let activeController;
   let lastBlock;
   let heartbeat;
-  let lastStatus;
+  let lastStatus, verifiedHostPid;
   let failures = 0;
   let safetyReason = null;
   let generation = 0;
@@ -243,7 +319,7 @@ export async function superviseWatcher(options, { script, probe, activate }) {
     const canonicalRoot = process.platform === "win32" ? dataDir.toLowerCase() : dataDir;
     const dataKey = createHash("sha256").update(canonicalRoot).digest("hex");
     owners.push(await acquireOwnership(`dreamskin-watcher-data-${dataKey}`));
-    const retiredPid = await retireDeadOwner(lockPath, statusPath, owner);
+    const retiredPid = await retireDeadOwner(lockPath, statusPath, owner, {production, probe, options, initialPause});
     // Publish the status first. A hard link exposes only a complete owner receipt
     // and refuses to replace an incumbent, even if a non-cooperating process raced us.
     const pending = lockPath + "." + runId + ".pending";
@@ -298,9 +374,9 @@ export async function superviseWatcher(options, { script, probe, activate }) {
           status("DORMANT", "activation-blocked", { detail: lastBlock });
         }
         failures++;
-        if (/outside the registered|Another Watcher|Unexpected production listener|Fresh browserId|Host changed/.test(error.message) &&
+        if ((error.identityDenied || /^(Fresh browserId|Host changed)/.test(error.message) || failures >= 4) &&
             production) {
-          safePause("identity-rejected");
+          safePause(error.identityDenied || /^(Fresh browserId|Host changed)/.test(error.message) ? "identity-rejected" : "probe-retries-exhausted");
           status("DORMANT", "safety-pause");
         }
         if (!quitting) await delay(Math.min(5000, 400 * 2 ** Math.min(failures - 1, 4)));
@@ -309,6 +385,7 @@ export async function superviseWatcher(options, { script, probe, activate }) {
       lastBlock = null;
       safetyReason = null;
       generation++;
+      verifiedHostPid = host?.pid;
       status("READY", "fresh-host-and-targets-verified", { hostPid: host?.pid ?? null });
       activeController = new AbortController();
       const controller = activeController;
@@ -357,7 +434,7 @@ export async function superviseWatcher(options, { script, probe, activate }) {
     for (const signal of SIGNALS) process.off(signal, requestExit);
     try {
 
-      if (owned && assertOwner()) status("EXITED", process.exitCode === 4 ? "cleanup-unverified-owner-receipt-retained" : "owner-released");
+      if (owned && assertOwner()) status("EXITED", process.exitCode === 4 ? "cleanup-unverified-owner-receipt-retained" : "owner-released", {hostPid:verifiedHostPid});
       if (owned && process.exitCode !== 4 && await fs.readFile(lockPath, "utf8").catch(() => null) === ownerText) {
         await fs.unlink(lockPath);
       }
