@@ -85,7 +85,7 @@ const stableTestidLiteral = (testid) => {
   }
   return JSON.stringify(`[data-testid="${testid}"]`);
 };
-const SKIN_VERSION = "1.5.20";
+const SKIN_VERSION = "1.6.0";
 // .github/workflows/ci.yml's version-consistency check greps this file for a
 // literal `const SKIN_VERSION = "...";` line, so the export stays a separate
 // statement rather than an inline `export const`.
@@ -958,10 +958,20 @@ async function loadCounterpartThemeBundle(themeId, activeThemeDir, preferencesPa
   }
 }
 
+// DevTools retains the script source. One non-ASCII literal otherwise
+// widens the entire multi-megabyte artwork payload. The bundled template
+// is checked for cooked-literal equivalence by the payload syntax audit.
+// Only encode the small program and JSON literals. Leave media intact.
+const narrowSource = value => typeof value !== "string" ? value :
+  value.replace(/[^\x00-\x7f]/g, unit => "\\u" + unit.charCodeAt(0).toString(16).padStart(4, "0"));
+
 function buildPayloadFromTemplate(template, payloadValues) {
-  const payload = template.replace(
+  const payload = narrowSource(template).replace(
     /__DREAM_SKIN_(CSS|ART|HAS_ART|THEME|VERSION|STYLE_REVISION|PAYLOAD_REVISION|VIDEO|SELECTORS|TEMPLATE_REVISION|WALLPAPER_PREFERENCE)_JSON__/g,
-    (_placeholder, key) => JSON.stringify(key === "HAS_ART" ? Boolean(payloadValues.ART) : payloadValues[key]),
+    (_placeholder, key) => {
+      const value = JSON.stringify(key === "HAS_ART" ? Boolean(payloadValues.ART) : payloadValues[key]);
+      return key === "ART" || key === "VIDEO" ? value : narrowSource(value);
+    },
   );
   if (/__DREAM_SKIN_[A-Z0-9_]+_JSON__/.test(payload)) {
     throw new Error("Payload placeholders were not fully replaced");

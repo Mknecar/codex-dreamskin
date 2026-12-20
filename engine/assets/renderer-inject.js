@@ -857,6 +857,30 @@
     } else fallbackToImage();
   });
 
+  // Two native viewers, one wallpaper recipe. Extend only the rule in
+  // DreamSkin's own sheet when it is created/replaced, never a host rule.
+  // The adjacent stage is distinct from ordinary dialogs with an image.
+  const mapCompactPreview = sheet => {
+    const stage = '[data-right-window-controls] [data-testid="image-preview-dismiss-area"]';
+    const viewer = '.codex-dialog[role="dialog"]';
+    const pair = '.codex-dialog-overlay + ' + viewer;
+    if (!sheet || !window.CSS?.supports?.('selector(.codex-dialog-overlay:has(+ ' + viewer + ' ' + stage + '))')) return;
+    const scope = 'html[data-dream-skin="active"][data-dream-wallpaper="on"][data-dream-surface="workspace"][data-dream-has-wallpaper-layer="true"] ';
+    const base = scope + '.codex-dialog-overlay[class*="imageOverlay-"]';
+    const rules = sheet.cssRules;
+    for (let i = rules.length - 1; i >= 0; i--) {
+      const rule = rules[i];
+      if (rule.selectorText !== base || !rule.style.getPropertyValue("--ds-preview-tone")) continue;
+      const mask = scope + '.codex-dialog-overlay:has(+ ' + viewer + ' ' + stage + ')';
+      rule.selectorText = base + ', ' + mask;
+      // Some viewers give the foreground shell a second opaque backdrop.
+      // Keep its animations and controls. The sibling mask hides the text.
+      if (rule.selectorText !== base) sheet.insertRule(scope + pair + ':has(' + stage +
+        ') { background-color: transparent !important; background-image: none !important; }', i + 1);
+      break;
+    }
+  };
+
   // --- 样式表安装与原地更新（adoptedStyleSheets 唯一真源） ---
   const installStyle = () => {
     try {
@@ -866,6 +890,7 @@
       const sheet = new CSSStyleSheet();
       if (typeof sheet.replaceSync !== "function") throw new Error("replaceSync unavailable");
       sheet.replaceSync(activeCssText);
+      mapCompactPreview(sheet);
       const pendingSheet = window.__CODEX_DREAM_SKIN_HOTSWAP_PENDING__?.oldSheet;
       const retained = [...document.adoptedStyleSheets]
         .filter((candidate) => !styleRegistry.has(candidate) && candidate !== pendingSheet);
@@ -883,6 +908,7 @@
     styleNode.id = STYLE_ID;
     styleNode.textContent = activeCssText;
     if (!styleNode.parentElement) (document.head || document.documentElement).appendChild(styleNode);
+    mapCompactPreview(styleNode.sheet);
     styleMode = "style";
   };
 
@@ -890,8 +916,10 @@
     activeCssText = nextCss;
     if (styleMode === "adopted" && styleSheet) {
       styleSheet.replaceSync(activeCssText);
+      mapCompactPreview(styleSheet);
     } else if (styleNode) {
       styleNode.textContent = activeCssText;
+      mapCompactPreview(styleNode.sheet);
     } else {
       installStyle();
     }
@@ -909,6 +937,7 @@
     if (styleNode && document.getElementById(STYLE_ID) !== styleNode) {
       document.getElementById(STYLE_ID)?.remove();
       (document.head || document.documentElement).appendChild(styleNode);
+      mapCompactPreview(styleNode.sheet);
       metrics.styleRepairs += 1;
     }
   };
@@ -1099,6 +1128,10 @@
     // Nested discover links are not a page identity. Honor the committed thread.
     if (surfaceAttr === "local-thread") return "chat";
     if (surfaceAttr === "home" && activeHas('[data-composer-navigation-target="workspace-project"]')) return "home";
+    // Modern active pages do not publish rail-home-surface. Prefer the
+    // verified owner over task, drive or discovery cards inside a message.
+    const local = canWrite.localKind?.();
+    if (local) return local;
     if (activeHas(':is([data-space-browse], [data-drive-collection])')) return "space";
     if (activeHas(':is([data-scheduled-tasks-main], [data-automation-card])')) return "automations";
     if (activeHas('[data-discover="true"]')) return "plugins";
@@ -1147,6 +1180,8 @@
       // The host provides its own dimming overlay for image viewers.
       // Painting this full-window dialog as a panel hides the entire wallpaper.
       if (node.querySelector("[data-image-preview-toolbar], [data-image-preview-navigation], [data-image-preview-composer]") ||
+          node.matches('.codex-dialog-overlay + .codex-dialog[role="dialog"]') &&
+          node.querySelector('[data-right-window-controls] [data-testid="image-preview-dismiss-area"]') ||
           node.matches(".codex-dialog.fixed.inset-0.h-full.w-full") &&
           node.previousElementSibling?.matches('.codex-dialog-overlay[class*="imageOverlay-"]')) return false;
       const cls = typeof node.className === "string" ? node.className : "";
@@ -2573,8 +2608,8 @@
     let appBarSqueezed = false;
     let overflowOpen = false;
     let layoutRafId = 0;
-    let bootTimer = 0;
-    let bootTicks = 0;
+    let pendingHeader = null;
+    let repairSince = 0, attempts = 0;
     let cachedRootW = 0;
     let cachedMenuBarEl = null;
     let cachedMenubarRight = 327;
@@ -2845,27 +2880,27 @@
       return 137;
     };
 
+    // Shell chrome cannot be claimed by a menu in a transcript, a guest
+    // panel, a popup, or our own controls. A localized label is not identity.
+    const outsideChrome = '[data-app-shell-active-page="false"],[inert],[hidden],[aria-hidden="true"],' +
+      '.thread-scroll-container,[data-app-action-timeline-scroll],[data-thread-find-target],[data-codex-composer-root],' +
+      '.messaging-root,[data-app-shell-focus-area="right-panel"],[data-browser-sidebar-primary-focus-target],' +
+      '[role="dialog"],[role="menu"],[contenteditable="true"],#codex-dream-toolbar';
+    const eligibleSlot = el => !!el?.isConnected && !el.closest(outsideChrome);
+    const findSlot = selector => Array.from(document.querySelectorAll(selector)).find(eligibleSlot) || null;
     const findActiveAppMenuBar = () => {
-      const candidates = [
-        document.querySelector('[role="menubar"][aria-label="应用程序菜单"]'),
-        ...document.querySelectorAll('[role="menubar"]'),
-      ].filter((el, idx, arr) => el && arr.indexOf(el) === idx && !el.closest?.('[data-app-shell-active-page="false"]'));
-      for (const menuBar of candidates) {
-        if (menuBar.parentElement) return { appBar: menuBar.parentElement, menuBar };
-      }
-      return null;
+      const bars = Array.from(document.querySelectorAll('[role="menubar"]')).filter(eligibleSlot);
+      const official = bars.filter(el => el.closest('[data-app-shell-application-menu-bar]'));
+      const menuBar = official.length === 1 ? official[0] : bars.length === 1 ? bars[0] : null;
+      return menuBar?.parentElement ? { appBar:menuBar.parentElement, menuBar } : null;
     };
 
     // Tier-2 原生头部回退：在 480px 极窄窗（Row-1 menubar+WCO 仅剩 17px）自动切换至无 WCO 挤压的 Row-2 正常流锚点。
-    const findNativeHeaderFallbackSlot = () => {
-      const mainTitlebar = [...document.querySelectorAll('[data-app-shell-main-titlebar], header[data-app-shell-titlebar]')]
-        .find((el) => !el.closest?.('[data-app-shell-active-page="false"]')) || null;
+    const findNativeHeaderFallbackSlot = (mainTitlebar, aside) => {
       const mainTitlebarW = mainTitlebar ? (mainTitlebar.offsetWidth || 0) : 0;
       if (mainTitlebar && mainTitlebarW >= 260) {
         return { container: mainTitlebar, beforeNode: null };
       }
-      const aside = [...document.querySelectorAll("aside.app-shell-left-panel")]
-        .find((el) => !el.closest?.('[data-app-shell-active-page="false"]')) || null;
       if (aside && (aside.offsetWidth || 0) >= 200) {
         // 优先紧贴侧栏顶部右侧工具按钮（活动视图 / 搜索）之前插入，位于 Codex 切换键右侧 ~70px 净空区，零重叠零侵入 WCO。
         const rightBtn = aside.querySelector(
@@ -2905,15 +2940,20 @@
       return "narrow";
     };
 
-    const syncObservedResizeTargets = () => {
+    const syncObservedResizeTargets = (nextAside, header) => {
       if (!layoutRO || disposed) return;
       const nextRoot = document.documentElement;
-      const nextAside = [...document.querySelectorAll("aside.app-shell-left-panel")]
-        .find((el) => !el.closest?.('[data-app-shell-active-page="false"]')) || null;
-      if (nextRoot === observedRoot && nextAside === observedAside) return;
+      // Watch a still-collapsed native titlebar until it can host us. Never
+      // observe our toolbar or a titlebar whose size we currently affect.
+      const waiting = header && !header.contains(host) ? header : null;
+      if (nextRoot === observedRoot && nextAside === observedAside && waiting === pendingHeader) return;
       try { layoutRO.disconnect(); } catch {}
       observedRoot = nextRoot || null;
       observedAside = nextAside || null;
+      pendingHeader = waiting;
+      if (pendingHeader) {
+        try { layoutRO.observe(pendingHeader); } catch {}
+      }
       if (observedRoot) {
         try { layoutRO.observe(observedRoot); } catch {}
       }
@@ -2924,7 +2964,7 @@
 
     const syncSlotAndDensity = () => {
       if (disposed || !document.body) return false;
-      syncObservedResizeTargets();
+      const aside = findSlot("aside.app-shell-left-panel");
       if (!overflowOverlay.isConnected) {
         document.body.appendChild(overflowOverlay);
       }
@@ -2932,6 +2972,10 @@
       const vw = window.innerWidth || cachedRootW || document.documentElement?.clientWidth || 1280;
       const wcoRight = getWcoRightPx(vw);
       const menuInfo = findActiveAppMenuBar();
+      if (!menuInfo && cachedMenuBarEl) {
+        cachedMenuBarEl = null;
+        cachedMenubarRight = 327;
+      }
       if (menuInfo?.menuBar && menuInfo.menuBar !== cachedMenuBarEl) {
         cachedMenuBarEl = menuInfo.menuBar;
         const measuredRight = (menuInfo.menuBar.offsetLeft || 0) + (menuInfo.menuBar.offsetWidth || 0);
@@ -2945,6 +2989,7 @@
 
       let nextSlot = "none";
       let mountedNative = false;
+      let titlebar = null;
 
       if (menuInfo && !appBarSqueezed) {
         nextSlot = "native";
@@ -2954,7 +2999,8 @@
         }
         host.style.removeProperty("--cdx-ds-fallback-right");
       } else {
-        const tier2 = findNativeHeaderFallbackSlot();
+        titlebar = findSlot('[data-app-shell-main-titlebar], header[data-app-shell-titlebar]');
+        const tier2 = findNativeHeaderFallbackSlot(titlebar, aside);
         if (tier2?.container) {
           nextSlot = "native-header";
           mountedNative = true;
@@ -2981,6 +3027,7 @@
         }
       }
 
+      syncObservedResizeTargets(aside, titlebar);
       if (nextSlot !== currentSlot) {
         currentSlot = nextSlot;
         metrics.toolbarSlotChanges += 1;
@@ -3019,7 +3066,7 @@
     const disposeToolbar = () => {
       if (disposed) return;
       disposed = true;
-      if (bootTimer) { clearInterval(bootTimer); bootTimer = 0; }
+      pendingHeader = cachedMenuBarEl = observedAside = observedRoot = null;
       if (layoutRafId) { cancelAnimationFrame(layoutRafId); layoutRafId = 0; }
       closeOverflow(false);
       setOverflowKeyListener(false);
@@ -3121,22 +3168,9 @@
       if (overflowOpen) renderOverflowMenu();
     };
 
-    // 冷启动水合有界短探测（仅在顶栏尚未水合时运行，挂载成功即刻自停；稳态 0 interval）。
-    if (!syncSlotAndDensity()) {
-      bootTimer = setInterval(() => {
-        if (disposed || !isAlive()) {
-          clearInterval(bootTimer);
-          bootTimer = 0;
-          if (!disposed) disposeToolbar();
-          return;
-        }
-        bootTicks += 1;
-        if (syncSlotAndDensity() || bootTicks >= 30) {
-          clearInterval(bootTimer);
-          bootTimer = 0;
-        }
-      }, 150);
-    }
+    // Part mutations, existing resize events and the scoped resize observer
+    // cover late chrome. No repeating cold-start timer or hydration cutoff.
+    syncSlotAndDensity();
 
     manager = {
       version: "2.0.0-codex",
@@ -3203,11 +3237,22 @@
       getHostElement: () => host,
       syncThemeAndWallpaper,
       // 供 partObserver 低成本调用：宿主已稳态挂载且侧栏未变时 0 布局读、0 DOM 写。
+      recoverDetached(node) {
+        if (disposed || node !== host || host.isConnected || currentSlot === "none") return false;
+        // A shell can reconcile away an unknown sibling. Bound retries even
+        // when another owner deliberately keeps removing our own button.
+        const now = performance.now();
+        if (now - repairSince > 3000) { attempts = 0; repairSince = now; }
+        return ++attempts <= 3;
+      },
       ensureMounted() {
         if (disposed || !document.body) return;
-        const nextAside = [...document.querySelectorAll("aside.app-shell-left-panel")]
-          .find((el) => !el.closest?.('[data-app-shell-active-page="false"]')) || null;
-        if (host.isConnected && currentSlot !== "none" && nextAside === observedAside) return;
+        if (currentSlot === "native" && host.isConnected && eligibleSlot(cachedMenuBarEl) &&
+            cachedMenuBarEl.getAttribute("role") === "menubar" &&
+            cachedMenuBarEl.closest("[data-app-shell-application-menu-bar]") &&
+            cachedMenuBarEl.parentElement === host.parentElement &&
+            host.parentElement.lastElementChild === host &&
+            (!layoutRO || findSlot("aside.app-shell-left-panel") === observedAside)) return;
         syncSlotAndDensity();
       },
       refreshLayout: () => syncSlotAndDensity(),
@@ -4358,6 +4403,7 @@
       '[data-composer-surface-variant][data-composer-radius-variant], ' +
       '[data-composer-footer-responsive], [class*="_ComposerLayoutFooter_"], [class*="_footer_"], ' +
       '[data-radix-popper-content-wrapper], [data-model-picker-power-slider], [data-model-picker-view], [role="dialog"], [role="menu"]';
+    const shellSlots = '[role="menubar"],[data-app-shell-main-titlebar],header[data-app-shell-titlebar],aside.app-shell-left-panel';
     const ROUTE_ATTRS = new Set([
       "data-app-shell-active-page",
       "data-rail-home-surface",
@@ -4383,7 +4429,12 @@
               if (!isOwnUiNode(removed[i])) { allOwn = false; break; }
             }
           }
-          if (allOwn) return true;
+          if (allOwn) {
+            for (let i = 0; i < removed.length; i++) {
+              if (removed[i].id === TOOLBAR_ID && toolbarManager?.recoverDetached(removed[i])) return false;
+            }
+            return true;
+          }
         }
       }
       if (target.closest?.('[data-slot="thread-summary-panel-item-button"]')) {
@@ -4414,6 +4465,10 @@
       for (const record of records) {
         // 属性记录没有新增节点。先排除无关 class，避免沿 DOM 祖先反复匹配选择器。
         if (record.type === "attributes") {
+          if (record.attributeName === "hidden" || record.attributeName === "inert" || record.attributeName === "aria-hidden") {
+            const target = record.target;
+            if (!target.matches(shellSlots) && !(target.firstElementChild && target.querySelector(shellSlots))) continue;
+          }
           if (ROUTE_ATTRS.has(record.attributeName)) {
             const current = record.target.getAttribute(record.attributeName);
             if (record.oldValue !== current) {
@@ -4614,7 +4669,8 @@
       attributes: true,
       attributeOldValue: true,
       attributeFilter: [
-        "class", "role", "data-testid",
+        "class", "role", "data-testid", "data-app-shell-main-titlebar", "data-app-shell-titlebar",
+        "data-app-shell-application-menu-bar", "hidden", "inert", "aria-hidden",
         "data-app-shell-main-surface", "data-app-shell-active-page",
         "data-rail-home-surface", "data-settings-panel-slug",
         "data-codex-composer-root",

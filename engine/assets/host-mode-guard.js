@@ -24,6 +24,19 @@ function installHostModeGuard(win, mount, revision, contract, disk, protocol, ha
   const imageMask = '.codex-dialog-overlay[class*="imageOverlay-"]';
   const previewTools = '[data-image-preview-toolbar]';
   const previewInput = '[data-image-preview-composer]';
+  const compactStage = '[data-right-window-controls] [data-testid="image-preview-dismiss-area"]';
+  const compactDialog = '.codex-dialog-overlay + .codex-dialog[role="dialog"]';
+  const menuPortal = '[data-radix-popper-content-wrapper]';
+  const nativeMenu = '[data-radix-menu-content][role="menu"]';
+  function compactPreview() {
+    // The simple viewer has no editing toolbar or imageOverlay class.
+    // Its sibling mask is intentionally aria-hidden while the dialog is open.
+    const stage = doc.querySelector(compactStage);
+    const dialog = stage?.closest(compactDialog);
+    const mask = dialog?.previousElementSibling;
+    return !!(dialog && mask && live(stage) && !dialog.closest(activeSelector) &&
+      !mask.closest('[hidden],[data-app-shell-active-page="false"]'));
+  }
   // Capability adapter. No paths, labels or CSS class names confer identity.
   const workspaceMain = 'main[data-app-shell-main-surface="default"],main[data-codex-history-swipe-page="true"]';
   const nativeComposer = '[data-codex-composer-root],[data-codex-composer="true"]';
@@ -34,10 +47,40 @@ function installHostModeGuard(win, mount, revision, contract, disk, protocol, ha
   // Neither a button alone nor a localized loading label is an identity.
   const pendingBubble = "[data-user-message-bubble],[data-thread-navigation-content=attachment]";
   const sharedFrame = '[data-app-shell-shared-local-frame="true"]';
-  function sharedMain(p) {
+  function sharedContainer(p) {
     const focus = p.closest('[data-app-shell-focus-area="main"]');
     const main = focus?.closest('[data-app-shell-main-pane="true"]')?.closest(modernMain);
-    return main?.closest(sharedFrame) && live(main) ? main : null;
+    return main?.closest(sharedFrame) ? main : null;
+  }
+  function sharedMain(p) {
+    const main = sharedContainer(p);
+    return main && live(main) ? main : null;
+  }
+  function emptySharedSlot(p) {
+    return !p.hasChildNodes() && !p.closest("[data-app-shell-focus-area]") &&
+      !p.matches("[data-rail-home-surface],[data-rail-home-visit],[role],[data-dot-message],[data-sidebar-destination]," + nonWorkspace);
+  }
+  // A browser can remain parked in a nonempty active slot after its pane
+  // collapses. Verify ownership by the same shared main, never by width,
+  // tab label, a loaded URL or the visibility of its toolbar.
+  const browserTools = "[data-app-shell-tabs] [data-app-shell-tab-panel-controller] " +
+    "[data-browser-sidebar-primary-focus-target] [data-browser-sidebar-toolbar]";
+  const panelController = "[data-app-shell-tabs] [data-app-shell-tab-panel-controller][data-tab-id]";
+  const browserFlags = "[data-app-shell-tabs],[data-app-shell-tab-panel-controller]," +
+    "[data-browser-sidebar-primary-focus-target],[data-browser-sidebar-toolbar]";
+  function browserSlot(p, frame) {
+    if (!frame || p.closest(modernMain) !== frame || p.childNodes.length !== 1 ||
+        p.closest("[data-app-shell-focus-area]") ||
+        p.matches("[role],[data-rail-home-surface],[data-rail-home-visit],[data-sidebar-destination]," + nonWorkspace)) return false;
+    const panel = p.firstElementChild;
+    if (!panel?.matches('aside[data-app-shell-focus-area="right-panel"]') ||
+        panel.querySelector([nonWorkspace, protectedSurface, activeSelector, modernMain, nativeComposer, threadBody,
+          "[data-rail-home-visit],[data-rail-home-surface],[data-sidebar-destination]"].join(","))) return false;
+    // Browser chrome is independently unmounted when the pane is parked.
+    // The native tab controller and resizing boundary remain. Only check
+    // their existence. Never read a tab ID or inspect the displayed page.
+    return !!panel.querySelector(browserTools) ||
+      (panel.hasAttribute("data-resize-at-start") && !!panel.querySelector(panelController));
   }
   function localShell(p) {
     // A shared local workspace places main ABOVE the active transcript.
@@ -57,6 +100,61 @@ function installHostModeGuard(win, mount, revision, contract, disk, protocol, ha
       return {main,kind:"local-thread",pending:true};
     if (!thread && controls && root.querySelector(projectSelector)) return {main,kind:"home"};
     return null;
+  }
+  // These two incomplete shapes may carry an existing image through a local
+  // commit. They never enter localShell/workspaceProof or issue a permit.
+  function waitingEditor(scope, page, placement) {
+    const roots = scope.querySelectorAll(modernRoot);
+    const root = roots.length === 1 && roots[0];
+    if (!root || root.closest(activeSelector) !== page || root.dataset.composerPlacement !== placement) return null;
+    const controls = ['[data-codex-composer="true"]', composerSelector, permissionsSelector].map(sel => root.querySelector(sel));
+    if (controls.some(n => !n || n.closest(activeSelector) !== page)) return null;
+    return { root, liveControls: controls.every(live) };
+  }
+  function submittingHome(page) {
+    if (!owner.view.evidence.memoryHome || owner.view.page !== page ||
+        page.querySelector(threadBody + ", " + transcript + ", " + nonWorkspace)) return false;
+    const frames = page.querySelectorAll(modernMain);
+    const main = frames.length === 1 && frames[0];
+    if (!main || main !== owner.view.visit || main.closest(activeSelector) !== page) return false;
+    const editor = waitingEditor(main, page, "home");
+    return !!editor && (editor.liveControls || !!editor.root.querySelector(projectSelector));
+  }
+  function waitingSharedThread(page) {
+    if (!sharedMain(page) || page.querySelector(nonWorkspace + ", " + projectSelector +
+        ', [data-thread-find-target="conversation"], ' + anchorSelector)) return false;
+    const scroll = page.querySelector(transcript);
+    const timeline = page.querySelector("[data-app-action-timeline-scroll]");
+    if (![scroll, timeline].every(n => n && n.closest(activeSelector) === page && live(n))) return false;
+    return !!waitingEditor(page, page, "thread")?.liveControls;
+  }
+  // A native context menu can mask the entire workspace or just the
+  // composer and user anchors. Ignore accessibility isolation only for
+  // existing artwork on this exact local page. Never enable its controls.
+  function menuCovers(p) {
+    if (!p?.isConnected || !p.matches(activeSelector) ||
+        p.closest('[hidden],[data-app-shell-active-page="false"]') ||
+        p.matches("[data-rail-home-surface],[data-rail-home-visit]," + nonWorkspace) ||
+        p.querySelector(nonWorkspace + ", " + protectedSurface)) return false;
+    const shared = sharedContainer(p);
+    const main = shared ? p : p.querySelector(modernMain);
+    if (!main || main !== owner.view.visit || main.closest('[hidden]')) return false;
+    const editor = main.querySelector(modernRoot);
+    if (!editor?.closest('[aria-hidden="true"],[inert]') || editor.closest(activeSelector) !== p) return false;
+    if (owner.view.evidence.memoryThread) {
+      const scroll = main.querySelector(transcript);
+      if (!scroll || scroll.closest(activeSelector) !== p || !main.querySelector('[data-app-action-timeline-scroll]') ||
+          !(main.querySelector('[data-thread-find-target="conversation"]') ||
+            (main.querySelector(pendingBubble) && main.querySelector('[role="alert"][aria-live="assertive"]')))) return false;
+    } else if (!owner.view.evidence.memoryHome || editor.dataset.composerPlacement !== "home" ||
+               !editor.querySelector(projectSelector)) return false;
+    let browser = false;
+    for (const other of doc.querySelectorAll(activeSelector)) {
+      if (other === p || other.closest('[hidden],[data-app-shell-active-page="false"]')) continue;
+      if (!browser && browserSlot(other, shared)) { browser = true; continue; }
+      if (!shared || !emptySharedSlot(other) || other.closest(modernMain) !== shared) return false;
+    }
+    return true;
   }
   function workspaceProof(page) {
     const frames = [...page.querySelectorAll(workspaceMain)].filter(live);
@@ -79,6 +177,37 @@ function installHostModeGuard(win, mount, revision, contract, disk, protocol, ha
   const hidden = '[data-app-shell-active-page="false"], [hidden], [inert], [aria-hidden="true"]';
   const live = (node) => node.isConnected && !node.closest(hidden);
   const modes = new Set(["codex", "chat", "work"]);
+  // Dot is not a wallpaper target. This separate, disposable color correction
+  // aligns two native gradient stops with the actual conversation canvas.
+  let dotEdges = null;
+  function clearDotEdges() {
+    dotEdges?.remove();
+    dotEdges = null;
+  }
+  function syncDotEdges(view) {
+    const p = view.page, e = view.evidence;
+    if (view.identity !== "negative" || !p || !e?.dotConversation || !live(p) ||
+        !preferences.current().enabled || !doc.head || suspended || transaction || disposed) {
+      clearDotEdges();
+      return;
+    }
+    const host = p.querySelector(".messaging-root");
+    const tone = host && win.getComputedStyle(host).backgroundColor;
+    // Accept only an opaque, computed RGB color. Never interpolate a CSS
+    // variable, content, a page-supplied style string or a user preference.
+    if (!/^rgb\(\d{1,3},\s*\d{1,3},\s*\d{1,3}\)$/.test(tone)) { clearDotEdges(); return; }
+    const scope = activeSelector + ":has(.messaging-root [data-dot-composer]) ";
+    const top = scope + '[aria-hidden="true"].pointer-events-none[class*="var(--app-shell-content-fade,"]';
+    const bottom = scope + '.messaging-root [data-dot-composer] [class*="transcriptBackdrop-"] > [aria-hidden="true"].pointer-events-none[class*="background-"][class*="combined-"]';
+    const css = top + "{color:" + tone + "!important}" + bottom + "{--color-surface:" + tone +
+      "!important;--tw-gradient-from:" + tone + "!important;--tw-gradient-via:" + tone + "!important}";
+    if (!dotEdges) {
+      dotEdges = doc.createElement("style");
+      dotEdges.setAttribute("data-dream-dot-edges", "");
+    }
+    if (dotEdges.textContent !== css) dotEdges.textContent = css;
+    if (dotEdges.parentNode !== doc.head) doc.head.appendChild(dotEdges);
+  }
   const lifetime = new AbortController();
   const navigation = win.navigation;
   let generation = 0;
@@ -86,6 +215,7 @@ function installHostModeGuard(win, mount, revision, contract, disk, protocol, ha
   let fence = null;
   let transaction = null;
   let suspended = false;
+  let awaitingBridge = false;
   let disposed = false;
   // A proof lives only until a semantic mutation, route/bridge change or
   // ownership change. No time window can grant a stale renderer permission.
@@ -138,6 +268,19 @@ function installHostModeGuard(win, mount, revision, contract, disk, protocol, ha
       }, 250);
     }
   }
+  // Diagnostics only. The browser can occupy both global probe points.
+  // Measure the visible part of the verified conversation's main pane.
+  // Missing layout is unknown. Do not substitute the whole window.
+  function paintBounds(view) {
+    const width = win.innerWidth, height = win.innerHeight;
+    if (!view.evidence?.sidecars) return { x:0, y:0, width, height };
+    const pane = view.page?.closest('[data-app-shell-focus-area="main"]');
+    const r = pane?.getBoundingClientRect();
+    if (!r) return null;
+    const x = Math.max(0, r.left), y = Math.max(0, r.top);
+    const w = Math.min(width, r.right) - x, h = Math.min(height, r.bottom) - y;
+    return w >= 2 && h >= 2 ? { x, y, width:w, height:h } : null;
+  }
   // Only enumerated structural facts. Never persist DOM, URLs, IDs, text or exceptions.
   const recorder = (() => {
     const prefix = "dreamskin:flight:v1:";
@@ -159,7 +302,7 @@ function installHostModeGuard(win, mount, revision, contract, disk, protocol, ha
     // Detached, scriptless document. Only replay the two actual structural
     // predicates. Never call mount, send a message or touch the live page.
     function replay(x) {
-      if(!x.main || x.legacy || x.rail || x.nav || x.fenced || x.conflict || x.protected ||
+      if(!x.main || x.legacy || x.rail || x.nav || x.fenced || x.routeMarker || x.conflict || x.protected ||
           x.foreign || x.pages!==1 || x.preview || !x.on) return "insufficient";
       const d=doc.implementation.createHTMLDocument("");
       function add(parent,attrs,tag="div") {
@@ -167,8 +310,14 @@ function installHostModeGuard(win, mount, revision, contract, disk, protocol, ha
         for(const [key,value] of Object.entries(attrs)) el.setAttribute(key,value);
         parent.appendChild(el);return el;
       }
-      const p=add(d.body,{"data-app-shell-active-page":"true"});
-      const m=add(p,{"data-codex-history-swipe-page":"true","data-app-shell-main-surface":"default"},"main");
+      // A shared frame has main outside its active page. Inverting that
+      // relationship here makes a failed proof look successful on replay.
+      const active={"data-app-shell-active-page":"true"};
+      const area={"data-codex-history-swipe-page":"true","data-app-shell-main-surface":"default"};
+      const top=x.shared ? add(d.body,{"data-app-shell-shared-local-frame":"true"}) : add(d.body,active);
+      const main=add(top,area,"main");
+      const p=x.shared ? add(add(add(main,{"data-app-shell-main-pane":"true"}),{"data-app-shell-focus-area":"main"}),active) : top;
+      const m=x.shared?p:main;
       const q=x.scroll?add(m,{class:"thread-scroll-container"}):m;
       if(x.timeline)add(q,{"data-app-action-timeline-scroll":""});
       if(x.find)add(q,{"data-thread-find-target":"conversation"});
@@ -179,7 +328,12 @@ function installHostModeGuard(win, mount, revision, contract, disk, protocol, ha
       if(x.input)add(r,{"data-codex-composer":"true"});
       for(const [k,v] of [["reasoning",x.reasoning],["permissions",x.permissions],["workspace-project",x.home]])
         if(v)add(r,{"data-composer-navigation-target":k},"button");
+      if(x.liveMask!=null){
+        const nodes=[x.shared?null:main,r,r.querySelector('[data-codex-composer="true"]'),r.querySelector(composerSelector),r.querySelector(permissionsSelector),r.querySelector(projectSelector)];
+        nodes.forEach((n,i)=>{if(n && !(x.liveMask & (1<<i)))n.hidden=true});
+      }
       const proven=localShell(p)||workspaceProof(p);
+      if(proven?.kind==="home" && x.liveMask!=null && (x.liveMask & 48)!==48)return "structure-rejected";
       return proven ? "structure-accepted" : "structure-rejected";
     }
     function capture(trigger,paint=false) {
@@ -199,11 +353,33 @@ function installHostModeGuard(win, mount, revision, contract, disk, protocol, ha
           reasoning:has(composerSelector),permissions:has(permissionsSelector),anchor:has(anchorSelector),
           scroll:has(transcript),find:has('[data-thread-find-target="conversation"]'),
           timeline:has('[data-app-action-timeline-scroll]'),bubble:has(pendingBubble),
-          alert:has('[role="alert"][aria-live="assertive"]'),preview:!!doc.querySelector(imageMask + ", " + previewTools),
+          alert:has('[role="alert"][aria-live="assertive"]'),preview:!!e.compact || !!doc.querySelector(imageMask + ", " + previewTools),
+          compact:!!e.compact,menu:!!e.menu,sidecars:e.sidecars||0,
+          bridgeReady:typeof win.electronBridge?.sendMessageFromView==="function",dotRail:!!e.dotRail,
+          dotEdges:!!dotEdges?.isConnected,workspace:doc.documentElement.dataset.dreamSurface==="workspace",
+          embeddedTask:has('[data-automation-card]'),
           imageMask:!!doc.querySelector(imageMask),previewTools:!!doc.querySelector(previewTools),
           previewInput:!!doc.querySelector(previewInput),hiddenScroll:!!page?.querySelector(transcript)?.closest(hidden),
           viewerMedia:!!doc.querySelector(previewTools)?.closest('[role="dialog"]')?.querySelector("img,canvas"),
           dark:doc.documentElement?.dataset.dreamShell==="dark"};
+        if (trigger==="revoke" || trigger==="handoff") {
+          const nodes=[modernMain,modernRoot,'[data-codex-composer="true"]',composerSelector,permissionsSelector,projectSelector];
+          const mask=pred=>nodes.reduce((v,s,i)=>{const n=page?.querySelector(s);return v+(n&&pred(n)?1<<i:0)},0);
+          sample.liveMask=mask(live);
+          sample.inertMask=mask(n=>n.closest("[inert]"));
+          sample.ariaMask=mask(n=>n.closest('[aria-hidden="true"]'));
+          sample.hiddenMask=mask(n=>n.closest("[hidden]"));
+          sample.samePage=!!page && owner?.view.page===page;
+          sample.sameMain=!!page && owner?.view.visit===page.querySelector(modernMain);
+          sample.ownerHome=!!owner?.view.evidence.memoryHome;
+          sample.ownerMasked=!!owner?.view.page?.closest('[aria-hidden="true"],[inert]');
+          sample.ownerConnected=!!owner?.view.page?.isConnected;
+          sample.ownerShared=!!owner?.view.evidence.shared;
+          sample.routeMarker=!!(win.location.hash || win.history.state?.key || win.history.state?.path ||
+            win.history.state?.usr?.path || win.history.state?.usr?.sidebarProductMode!=null);
+          sample.sending=!!e.sending;
+          sample.waiting=!!e.waiting;
+        }
         if(sample.rawPages>1){
           const nodes=[...doc.querySelectorAll(activeSelector)].filter(live).slice(0,4);
           nodes.forEach((n,i)=>{
@@ -217,14 +393,19 @@ function installHostModeGuard(win, mount, revision, contract, disk, protocol, ha
         if(paint && layer && !doc.hidden) {
           const css=win.getComputedStyle(layer),r=layer.getBoundingClientRect();
           if(sample.main && r.width>0 && typeof doc.elementsFromPoint==="function"){
-            const test=(ratio)=>doc.elementsFromPoint(win.innerWidth*ratio,win.innerHeight*.5).some(n=>{
+            const area=paintBounds(v);
+            if(e.sidecars) {
+              if(area) sample.paneMeasured=true;
+              else sample.paneUnmeasured=true;
+            }
+            const test=(ratio)=>doc.elementsFromPoint(area.x+area.width*ratio,area.y+area.height*.5).some(n=>{
               if(n===layer || n===doc.documentElement || n===doc.body)return false;
               const b=n.getBoundingClientRect();
-              if(b.width<win.innerWidth*.55 || b.height<win.innerHeight*.65)return false;
+              if(b.width<area.width*.55 || b.height<area.height*.65)return false;
               const c=win.getComputedStyle(n);
               return c.opacity==="1" && c.backgroundColor.startsWith("rgb(");
             });
-            sample.opaque=test(.42)&&test(.72);
+            if(area) sample.opaque=test(.42)&&test(.72);
           }
           sample.image=css.backgroundImage.includes("url(");
           sample.cover=r.width>=win.innerWidth && r.height>=win.innerHeight;
@@ -237,7 +418,8 @@ function installHostModeGuard(win, mount, revision, contract, disk, protocol, ha
         const expected=on&&!sample.protected&&!sample.foreign&&!sample.conflict&&!suspended;
         const bad=trigger==="mount-error" || trigger==="picker-error" || (expected &&
           (trigger==="lost-layer" || trigger==="revoke" || (paint && !doc.hidden &&
-           (sample.nav || (v.identity==="positive" && (sample.opaque || !sample.layer || !sample.visible || !sample.image || !sample.cover)) ||
+           (sample.nav || (v.identity==="positive" && (sample.opaque || !sample.layer || !sample.visible || !sample.image || !sample.cover ||
+            ((e.memoryThread || e.memoryHome) && !sample.workspace))) ||
             (v.identity==="unknown" && (sample.main || sample.editor || !!owner))))));
         if (current && (sample.at-current.at>8000 || current.events.length>=36)) {save(true);current=null}
         if (bad) {
@@ -315,14 +497,29 @@ function installHostModeGuard(win, mount, revision, contract, disk, protocol, ha
     const rails = [...doc.querySelectorAll(currentRail)].filter(live);
     let pages = [...doc.querySelectorAll(activeSelector)].filter(live);
     const rawPages = pages.length;
+    let sidecars = 0;
     if (pages.length > 1) {
       // Remove only empty siblings of a proven shared focus pane. A separate
       // incoming document remains in the set for independent identity checks.
       const frames = new Set(pages.map(sharedMain).filter(Boolean));
-      if (frames.size) pages = pages.filter(p =>
-        p.hasChildNodes() || p.closest("[data-app-shell-focus-area]") ||
-        p.matches("[data-rail-home-surface],[data-rail-home-visit],[role],[data-dot-message],[data-sidebar-destination]") ||
-        !frames.has(p.closest(modernMain)));
+      if (frames.size) {
+        pages = pages.filter(p => !emptySharedSlot(p) || !frames.has(p.closest(modernMain)));
+        if (frames.size === 1 && pages.length > 1) {
+          const frame = frames.values().next().value;
+          const panels = pages.filter(p => browserSlot(p, frame));
+          if (panels.length === 1) { pages = pages.filter(p => p !== panels[0]); sidecars = 1; }
+        }
+      }
+    }
+    // A viewer can hide the focused page but leave its empty sibling live.
+    // Only strip that exact sibling while a matching native viewer is open.
+    const covered = owner?.view.page;
+    if (pages.length === 1 && covered?.isConnected && covered.matches(activeSelector) &&
+        covered.closest(hidden) && sharedMain(covered) &&
+        (emptySharedSlot(pages[0]) || browserSlot(pages[0], sharedMain(covered))) &&
+        sharedMain(covered) === pages[0].closest(modernMain) &&
+        (doc.querySelector(imageMask) || compactPreview())) {
+      pages = [];
     }
     // Without the active-page attribute, only accept one unambiguous native
     // workspace containing both a Codex editor and a local transcript.
@@ -469,6 +666,38 @@ function installHostModeGuard(win, mount, revision, contract, disk, protocol, ha
         identity = "preview-hold";
       }
     }
+    // An existing local page can sit behind a single-image modal with just
+    // its editor hidden, its main hidden, or the entire page hidden. Keep
+    // the mask opaque and disallow cold mounts and all stale UI writes.
+    const compact = !composer && compactPreview();
+    const menu = !composer && [...doc.querySelectorAll(menuPortal + " " + nativeMenu)].some(n =>
+      live(n) && !n.closest(activeSelector));
+    if ((compact || menu) && identity === "positive") identity = "unknown";
+    // Do not infer identity from elapsed time. The old generation is fenced
+    // immediately, including when only the focused shared timeline has arrived.
+    const carrying = identity === "unknown" && !protectedPage && !conflict && !unsupportedProduct &&
+      !commitKeyMismatch && !rails.length && !path && !win.location.hash && win.location.pathname === "/index.html" &&
+      routerMode == null && !routeState?.key && !routeState?.usr?.path && !routeState?.path &&
+      (owner?.view.evidence.memoryThread || owner?.view.evidence.memoryHome) &&
+      owner.view.root === doc.documentElement && owner.body === doc.body && !transaction && !fence &&
+      preferences.current().enabled && win[stateKey]?.wallpaperEnabled && !!doc.getElementById("dream-skin-wallpaper-layer");
+    if (menu && carrying && menuCovers(previousPage)) identity = "local-handoff";
+    let sending = false, waiting = false;
+    if (compact && carrying && previousPage?.isConnected && previousPage.matches(activeSelector) &&
+        (page === previousPage || (!pages.length && previousPage.closest(hidden))) &&
+        !previousPage.closest('[data-app-shell-active-page="false"]') &&
+        !previousPage.matches("[data-rail-home-surface],[data-rail-home-visit]," + nonWorkspace) &&
+        !previousPage.querySelector(nonWorkspace + ", " + protectedSurface) &&
+        ((owner.view.evidence.memoryThread && previousPage.querySelector(transcript) &&
+          previousPage.querySelector('[data-app-action-timeline-scroll]') &&
+          previousPage.querySelector('[data-thread-find-target="conversation"]')) ||
+         (owner.view.evidence.memoryHome && previousPage.querySelector('[data-codex-composer-root][data-composer-placement="home"]') &&
+          previousPage.querySelector(projectSelector)))) identity = "preview-hold";
+    if (carrying && !menu && !compact && page && !page.matches("[data-rail-home-surface],[data-rail-home-visit]," + nonWorkspace)) {
+      sending = submittingHome(page);
+      waiting = !sending && waitingSharedThread(page);
+      if (sending || waiting) identity = "local-handoff";
+    }
     // Compositor-only handoff. No renderer writes or picker requests until a single commit.
     if (identity === "unknown" && pages.length === 2 && !rails.length && !path &&
         win.location.pathname === "/index.html" && !win.location.hash && routerMode == null &&
@@ -476,14 +705,29 @@ function installHostModeGuard(win, mount, revision, contract, disk, protocol, ha
         (owner?.view.evidence.memoryThread || owner?.view.evidence.memoryHome) && pages.includes(owner.view.page) && owner.view.root === doc.documentElement &&
         preferences.current().enabled && pages.every(p => {
           if (p.querySelector(nonWorkspace)) return false;
-          if (!p.hasAttribute("data-rail-home-surface") && !p.hasAttribute("data-rail-home-visit"))
-            return !!localShell(p) || !!workspaceProof(p);
+          if (!p.hasAttribute("data-rail-home-surface") && !p.hasAttribute("data-rail-home-visit")) {
+            if (localShell(p) || workspaceProof(p)) return true;
+            if (!carrying || waiting || p.matches(nonWorkspace) || !waitingSharedThread(p)) return false;
+            waiting = true;
+            return true;
+          }
           const has = selector => { const n = p.querySelector(selector); return n && live(n); };
           return p.dataset.railHomeSurface === "local-thread" && p.dataset.railHomeVisit &&
             (has(composerSelector) && (has(anchorSelector) || has(permissionsSelector)) || localTranscript(p));
         })) identity = "local-handoff";
+    // The rail may be folded or explicitly focused on the native Dot.
+    // No arbitrary non-Codex destination can grant the color exception.
+    const dotRail = rails.length === 1 && product == null && destination?.startsWith("builtin:orbit:");
+    const dotConversation = Boolean(identity === "negative" && page && !knownNonCodex && !conflict &&
+      !commitKeyMismatch && !unsupportedProduct && routerMode == null && (!rails.length || dotRail) &&
+      !path && !win.location.hash && !routeState?.key && !routeState?.usr?.path && !routeState?.path &&
+      !doc.querySelector(activeSelector + " :is(" + protectedSurface + ")") &&
+      !page.querySelector('[data-chatgpt-conversation-root], [data-thread-find-target="conversation"]') &&
+      page.querySelector(modernMain + ' [data-app-shell-focus-area="main"] .messaging-root [data-dot-composer]') &&
+      page.querySelector(".messaging-root .messages-scroll") && page.querySelector(".messaging-root .composer-wrap"));
     return { identity, page, visit, root: doc.documentElement, evidence: {
-      memoryThread, memoryHome, composer, anchor, continuity, creating,
+      dotConversation, dotRail: !!dotRail,
+      memoryThread, memoryHome, composer, anchor, continuity, creating, sending, waiting, compact, menu, sidecars,
       railCount: rails.length, slots: rawPages - pages.length, rawPages, shared: !!(page && sharedMain(page)), pageCount: pages.length, routeProof, codexRail, conflict,
       knownNonCodex, protectedPage, unsupportedProduct, commitKeyMismatch, workspace,
       hasVisit: Boolean(visit), local: kind === "local-thread", home: kind === "home",
@@ -589,9 +833,16 @@ function installHostModeGuard(win, mount, revision, contract, disk, protocol, ha
     if (transaction) settleMemoryVisit();
     if (disposed || suspended || transaction) return { installed: false, identity: "unknown" };
     const view = read();
+    awaitingBridge = typeof win.electronBridge?.sendMessageFromView !== "function";
+    if (dotEdges && !view.evidence?.dotConversation) clearDotEdges();
     if ((view.identity === "local-handoff" || view.identity === "preview-hold") && doc.body && win[stateKey]) {
       if (repairFrame !== null || repairDelay !== null) cancelRepair();
-      if (owner.generation === generation) { generation++; trace(view.identity === "preview-hold" ? "hold-preview-art" : view.evidence.pageCount === 1 ? "hold-archive-home" : "hold-local-art"); recorder.note("handoff"); }
+      if (owner.generation === generation) {
+        generation++;
+        trace(view.identity === "preview-hold" ? "hold-preview-art" : view.evidence.menu ? "hold-menu-art" : view.evidence.sending ? "hold-first-send" :
+          view.evidence.waiting ? "hold-shared-timeline" : view.evidence.pageCount === 1 ? "hold-archive-home" : "hold-local-art");
+        recorder.note("handoff");
+      }
       return { installed: false, identity: view.identity };
     }
     if (view.identity !== "positive" || !doc.body) {
@@ -602,6 +853,7 @@ function installHostModeGuard(win, mount, revision, contract, disk, protocol, ha
         revoke();
       }
       if (view.page !== fence?.page) fence = null;
+      if (view.evidence?.dotConversation) syncDotEdges(view);
       return { installed: false, identity: view.identity };
     }
     if (sameView(fence, view)) return { installed: false, identity: "unknown" };
@@ -633,6 +885,13 @@ function installHostModeGuard(win, mount, revision, contract, disk, protocol, ha
       try {
         if (!win[stateKey]) restore();
         const allowed = () => hasOwnership(permit);
+        // The renderer must not infer a different top-level product from a
+        // card nested in this thread. Resolve dynamically for a reused main.
+        allowed.localKind = () => {
+          if (!hasOwnership(permit)) return null;
+          const e = permit.view.evidence;
+          return e.memoryThread ? "chat" : e.memoryHome ? "home" : null;
+        };
         allowed.picker = () => !permit.view.evidence.continuity || !!permit.view.page.querySelector(composerSelector);
         cancelRepair();
         const result=mount(preferences, allowed);
@@ -649,6 +908,7 @@ function installHostModeGuard(win, mount, revision, contract, disk, protocol, ha
   }
 
   function onNavigate(event) {
+    clearDotEdges();
     const previousTransaction = transaction;
     previousTransaction?.lifetime.abort();
     const entry = navigation?.currentEntry;
@@ -710,6 +970,7 @@ function installHostModeGuard(win, mount, revision, contract, disk, protocol, ha
   }
 
   function onPageHide(event) {
+    clearDotEdges();
     suspended = true;
     generation++;
     transaction?.lifetime.abort();
@@ -724,9 +985,9 @@ function installHostModeGuard(win, mount, revision, contract, disk, protocol, ha
     }
     reconcile();
   }
-  const structural = relevant + ",[data-app-shell-workspace],[data-rail-home-surface],[data-rail-home-visit]," +
-    "[data-app-shell-focus-area],[data-app-shell-main-pane],[role=dialog]";
-  const identityClass = /messaging-root|thread-scroll-container|codex-dialog-overlay|imageOverlay-|footer-|shiftWithTranscript-/;
+  const structural = relevant + "," + nativeMenu + "," + browserFlags + ",[data-dot-composer],.messages-scroll,.composer-wrap,[data-app-shell-workspace],[data-rail-home-surface],[data-rail-home-visit]," +
+    "[data-app-shell-focus-area],[data-app-shell-main-pane],[role=dialog],[data-right-window-controls],[data-testid=image-preview-dismiss-area],.codex-dialog-overlay";
+  const identityClass = /messaging-root|thread-scroll-container|codex-dialog|imageOverlay-|footer-|shiftWithTranscript-/;
   function hasStructure(node) {
     // Plain markdown leaves cannot match any host selector. Never skip an
     // attributed node or a wrapper that could contain a semantic descendant.
@@ -739,6 +1000,7 @@ function installHostModeGuard(win, mount, revision, contract, disk, protocol, ha
       const name = record.attributeName;
       const value = node.getAttribute(name);
       if (record.oldValue === value) return false;
+      if (name === "data-testid") return record.oldValue === "image-preview-dismiss-area" || value === "image-preview-dismiss-area";
       // The thread minimap also moves aria-current as the user scrolls.
       // Only [data-sidebar-destination][aria-current="page"] is read by
       // scan(). Changes to data-sidebar-destination are always observed.
@@ -748,7 +1010,10 @@ function installHostModeGuard(win, mount, revision, contract, disk, protocol, ha
         audit.positionOnly++;
         return false;
       }
-      if (name === "class") return identityClass.test(record.oldValue || "") || identityClass.test(value || "");
+      if (name === "class") return identityClass.test(record.oldValue || "") || identityClass.test(value || "") ||
+        !!dotEdges && (node === doc.documentElement || /messages-scroll|composer-wrap/.test((record.oldValue || "") + " " + (value || "")));
+      if (name === "data-theme" || name === "data-appearance" || name === "data-color-mode")
+        return !!dotEdges || node === doc.documentElement;
       if (name === "src") return node.localName === "iframe";
       if (name === "hidden" || name === "inert" || name === "aria-hidden")
         return hasStructure(node) || node.matches("img,canvas") && !!node.closest('[role="dialog"]');
@@ -777,7 +1042,10 @@ function installHostModeGuard(win, mount, revision, contract, disk, protocol, ha
     if (owner && preferences.current().enabled && (owner.body !== doc.body ||
         records.some(r => r.type === "childList" && r.target === doc.body &&
           [...r.removedNodes].some(n => n.id === "dream-skin-wallpaper-layer")))) lostLayerPending = true;
-    if (!lostLayerPending && !records.some(affected)) return;
+    // Preload may arrive after the first semantic tree. Only while waiting
+    // can an ordinary text mutation request a fresh identity check.
+    if (!lostLayerPending && !(awaitingBridge && typeof win.electronBridge?.sendMessageFromView === "function") &&
+        !records.some(affected)) return;
     proof = null;
     audit.invalidations++;
     if (recheckPending) return;
@@ -788,6 +1056,7 @@ function installHostModeGuard(win, mount, revision, contract, disk, protocol, ha
   const observer = new MutationObserver(records => consume(records, false));
   function dispose() {
     if (disposed) return;
+    clearDotEdges();
     recorder.close();
     disposed = true;
     cancelRepair();
@@ -832,14 +1101,15 @@ function installHostModeGuard(win, mount, revision, contract, disk, protocol, ha
       const mounted = api.isMounted();
       const enabled = preferences.current().enabled;
       const blockers = [];
-      if (mounted && layerReady) {
+      const area = mounted && layerReady ? paintBounds(view) : null;
+      if (area) {
         const seen = new Set();
         for (const ratio of [0.26, 0.5, 0.8]) {
-          for (const node of doc.elementsFromPoint(win.innerWidth * ratio, win.innerHeight * 0.52)) {
+          for (const node of doc.elementsFromPoint(area.x + area.width * ratio, area.y + area.height * 0.52)) {
             if (seen.has(node) || node === doc.documentElement || node === layer) continue;
             seen.add(node);
             const bounds = node.getBoundingClientRect();
-            if (bounds.width < win.innerWidth * 0.5 || bounds.height < win.innerHeight * 0.6) continue;
+            if (bounds.width < area.width * 0.5 || bounds.height < area.height * 0.6) continue;
             const css = win.getComputedStyle(node);
             if (css.backgroundColor === "rgba(0, 0, 0, 0)" && css.backgroundImage === "none") continue;
             blockers.push({ tag: node.localName, color: css.backgroundColor, image: css.backgroundImage !== "none",
@@ -849,7 +1119,7 @@ function installHostModeGuard(win, mount, revision, contract, disk, protocol, ha
           }
         }
       }
-      return { identity: view.identity, ...view.evidence, generation, suspended, navigating: Boolean(transaction),
+      return { identity: view.identity, ...view.evidence, dotEdges:!!dotEdges?.isConnected, generation, suspended, navigating: Boolean(transaction),
         fenced: Boolean(fence), mounted, enabled, hidden: doc.hidden, focused: doc.hasFocus(),
         surface: doc.documentElement.getAttribute("data-dream-surface"),
         layer: Boolean(layer), layerReady, covers, image, opacity: style?.opacity,
@@ -868,6 +1138,7 @@ function installHostModeGuard(win, mount, revision, contract, disk, protocol, ha
       if (!preferences.receive(value)) return false;
       if (!preferences.current().enabled) parked = [];
       if (api.isMounted()) win[stateKey]?.syncWallpaperEnabled?.(preferences.current().enabled);
+      else if (owner && !preferences.current().enabled || dotEdges || read().evidence?.dotConversation) reconcile();
       confirmFromDisk(intent, value);
       return true;
     },
@@ -879,7 +1150,7 @@ function installHostModeGuard(win, mount, revision, contract, disk, protocol, ha
           ...ack,
           superseded: ack.ok && ack.wallpaperPreference.id !== ack.reqId,
         });
-      }
+      } else if (owner && !preferences.current().enabled) reconcile();
       return true;
     },
     replace(nextMount, nextRevision, nextDisk, incomingArt = false) {
@@ -908,7 +1179,10 @@ function installHostModeGuard(win, mount, revision, contract, disk, protocol, ha
       "data-user-message-bubble", "data-thread-navigation-content", "aria-live", "data-app-shell-workspace", "data-codex-composer", "data-app-action-timeline-scroll", "data-chatgpt-conversation-root",
       "data-codex-history-swipe-page", "data-app-shell-main-surface", "data-thread-find-target", "data-codex-composer-root", "data-composer-placement", "data-dot-message",
       "data-settings-panel-slug", "data-code-review-display-no-drag",
-      "hidden", "inert", "aria-hidden",
+      "hidden", "inert", "aria-hidden", "data-testid", "data-right-window-controls", "data-radix-menu-content", "data-radix-popper-content-wrapper",
+      "data-app-shell-tabs", "data-app-shell-tab-panel-controller", "data-browser-sidebar-primary-focus-target", "data-browser-sidebar-toolbar",
+      "data-resize-at-start", "data-tab-id",
+      "data-dot-composer", "data-theme", "data-appearance", "data-color-mode",
     ],
   });
   const { signal } = lifetime;
@@ -928,6 +1202,16 @@ function installHostModeGuard(win, mount, revision, contract, disk, protocol, ha
   }, { signal });
   try {
     const installed = reconcile();
+    if (awaitingBridge && doc.readyState !== "complete") {
+      const initial = generation;
+      const retry = () => {
+        if (disposed || suspended || transaction || generation !== initial || !awaitingBridge ||
+            typeof win.electronBridge?.sendMessageFromView !== "function") return;
+        reconcile();
+      };
+      if (doc.readyState === "loading") doc.addEventListener("DOMContentLoaded", retry, { once:true, signal });
+      win.addEventListener("load", retry, { once:true, signal });
+    }
     if (preferences.pending()) queueMicrotask(() => {
       if (!disposed) preferences.emit();
     });
