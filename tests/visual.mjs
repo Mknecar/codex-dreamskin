@@ -267,6 +267,56 @@ async function inspectSplit(page) {
   });
 }
 
+// Reproduce the native pane fill without modifying a live app.
+async function inspectBacking(page, shot) {
+  const run = fn => page.evaluate("(" + fn.toString() + ")()");
+  const clean = await shot();
+  const colors = await run(async () => {
+    const css = document.createElement("style");
+    css.id = "fixture-backing-style";
+    css.textContent = [
+      ".fixture-backing::before,.fixture-backing::after{content:'';position:fixed;inset:0;pointer-events:none}",
+      ".fixture-backing::before{background-color:rgb(72,102,132)}",
+      ".fixture-backing::after{border:2px solid rgb(28,99,128)}"
+    ].join("");
+    document.head.append(css);
+    const root = document.querySelector("#root > [data-app-shell-active-page=true]");
+    const pane = document.createElement("div");
+    pane.dataset.appShellPageSurface = "true";
+    pane.id = "fixture-pane";
+    pane.innerHTML = '<div class="fixture-backing" data-app-shell-surface-backing="true"></div>';
+    root.prepend(pane);
+    const backing = pane.firstElementChild;
+    const result = () => [
+      getComputedStyle(backing,"::before").backgroundColor,
+      getComputedStyle(backing,"::after").borderTop
+    ];
+    const samples = [result()];
+    // Change the selector inputs within one turn, before any observer can reset them.
+    const doc = document.documentElement.dataset;
+    if (doc.dreamWallpaper !== "on" || doc.dreamSurface !== "workspace") throw Error("Fixture inactive");
+    doc.dreamWallpaper = "off"; samples.push(result()); doc.dreamWallpaper = "on";
+    root.dataset.appShellActivePage = "false"; samples.push(result()); root.dataset.appShellActivePage = "true";
+    doc.dreamSurface = "settings"; samples.push(result()); doc.dreamSurface = "workspace";
+    pane.removeAttribute("data-app-shell-page-surface"); samples.push(result());
+    pane.dataset.appShellPageSurface = "true"; samples.push(result());
+    await new Promise(requestAnimationFrame);
+    return samples;
+  });
+  const border = "2px solid rgb(28, 99, 128)";
+  const on = ["rgba(0, 0, 0, 0)", border], native = ["rgb(72, 102, 132)", border];
+  assert.deepEqual(colors,[on,native,native,native,native,on]);
+  assert.ok((await shot()) !== clean, "Outline missing");
+  await run(() => {
+    document.getElementById("fixture-backing-style").textContent += ".fixture-backing::after{border:none}";
+  });
+  assert.ok((await shot()) === clean, "Backing still covers the wallpaper");
+  await run(() => {
+    document.getElementById("fixture-pane").remove();
+    document.getElementById("fixture-backing-style").remove();
+  });
+}
+
 async function interrupt() {
   // Start beyond the initial accounting epoch, so the throttle window
   // cannot straddle the first second of the document's lifetime.
@@ -339,6 +389,8 @@ try {
     await wait(700);
     assert.ok(await layer());
     assert.ok(await page.evaluate('window.__CODEX_DREAM_SKIN_HOST_GUARD__.health().layerReady'));
+    await inspectBacking(page,shot);
+    console.log("PASS", id, "pane fill / outline / off / inactive / settings");
     await inspectSurfaces(page,shot);
     await inspectSplit(page);
     await wait(300);

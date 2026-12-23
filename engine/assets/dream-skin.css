@@ -1982,3 +1982,9 @@ html[data-dream-skin="active"][data-dream-surface="workspace"][data-dream-page="
 > .relative.flex.flex-col > .contents > .relative.shrink-0[style*="height"]:has(> .flex.flex-col) {
   min-height: min-content;
 }
+
+/* Codex 5643 paints the pane fill on the backing pseudo-element.
+   Keep the native outline on ::after and leave inactive pages alone. */
+html[data-dream-skin="active"][data-dream-wallpaper="on"][data-dream-surface="workspace"] [data-app-shell-active-page="true"] > [data-app-shell-page-surface="true"] > [data-app-shell-surface-backing="true"]::before {
+  background-color: transparent !important;
+}
