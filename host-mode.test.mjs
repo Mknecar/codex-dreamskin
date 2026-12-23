@@ -2193,3 +2193,145 @@ for(const first of [false,true])for(const mode of ['guest','covered','unmeasurab
 }
 
 registerCombinations({parkedController, signedHome, waitingThread, compactImage, appendCards, openNativeMenu, attachBrowser, dotConversation, setup, settle, viewerThread, archiveHome, loaded, stateKey, guardKey});
+
+
+function agentFixture(t,first){
+ const q=sharedFrame(t,first),side=attachBrowser(q.f,q.slot),ctrl=parkedController(side);
+ ctrl.innerHTML='<div data-app-shell-pane-content-viewport><div data-request-input-activity-root><div class="thread-scroll-container" data-app-action-timeline-scroll data-mcp-app-scroll-host data-pip-anchor-host><div data-thread-find-target="conversation"></div></div></div></div>';
+ return {...q,side,ctrl,scroll:ctrl.querySelector('.thread-scroll-container')};
+}
+for(const first of [true,false])test('agent pane: open and return from settings '+first,async t=>{
+ const {f,p,ctrl,slot,side,scroll}=agentFixture(t,first);
+ side.remove();f.apply();await settle();f.assertOn();
+ const layer=f.doc.getElementById('dream-skin-wallpaper-layer');
+ slot.append(side);await settle();f.assertOn();assert.equal(f.doc.getElementById(layer.id),layer);
+ assert.equal(f.win[guardKey].health().sidecars,1);
+ for(let i=0;i<3;i++){
+  const panel=f.doc.createElement('div');panel.setAttribute('data-settings-panel-slug','general');f.doc.body.append(panel);
+  await settle();f.assertClean();panel.remove();await settle();f.assertOn();
+  scroll.replaceWith(scroll.cloneNode(true));await settle();f.assertOn();
+  side.remove();await settle();f.assertOn();slot.append(side);await settle();f.assertOn();
+ }
+});
+for(const [name,change] of Object.entries({
+ editor:q=>q.ctrl.insertAdjacentHTML('beforeend','<div data-codex-composer-root></div>'),
+ settings:q=>q.scroll.setAttribute('data-settings-panel-slug','general'),
+ review:q=>q.side.setAttribute('data-code-review-display-no-drag',''),
+ fake:q=>q.scroll.removeAttribute('data-mcp-app-scroll-host'),
+ unowned:q=>q.ctrl.removeAttribute('data-tab-id'),
+ stray:q=>q.side.append(q.scroll.cloneNode(true)),
+ extra:q=>q.ctrl.after(q.ctrl.cloneNode(true)),
+ foreign:q=>q.scroll.classList.add('messaging-root'),
+ isolated:q=>q.p.remove(),
+ detached:q=>q.main.after(q.slot),
+ chat:q=>q.ctrl.setAttribute('data-chatgpt-conversation-root',''),
+ unrelated:q=>q.slot.after(q.slot.cloneNode(true))
+}))test('agent pane: reject '+name,async t=>{
+ const q=agentFixture(t,false);q.f.apply();await settle();q.f.assertOn();
+ change(q);await settle();q.f.assertClean();
+})
+
+for(const first of [false,true])for(const mode of ['hide','remove','replace','off','move'])test('settings return: '+first+' '+mode,async t=>{
+ const {f,p,side,slot}=agentFixture(t,first);f.apply();await settle();f.assertOn()
+ const layer=()=>f.doc.getElementById('dream-skin-wallpaper-layer')
+ if(mode==='off'){f.win[stateKey].setWallpaperEnabled(false);await settle();assert.ok(!layer())}
+ for(let i=0;i<5;i++){
+ const settings=f.doc.createElement('section');settings.setAttribute('data-settings-panel-slug','general')
+ f.doc.body.append(settings);await settle();f.assertClean()
+ if(mode==='move'){side.remove();await settle();slot.append(side)}
+ if(mode==='replace')p.replaceChildren(...[...p.childNodes].map(x=>x.cloneNode(true)))
+ if(mode==='hide')settings.hidden=true;else settings.remove()
+ await settle()
+ if(mode==='off')assert.ok(!layer());else f.assertOn()
+ settings.remove()
+ }
+})
+
+for(const shape of ['local','agent'])for(const end of ['esc','settings','replace','work','off','review','foreign','lost'])test('account menu: '+shape+' '+end,async t=>{
+ const q=shape==='local'?{f:setup(t)}:agentFixture(t,true),f=q.f,p=q.p||viewerThread(f)
+ const editor=p.querySelector('[data-codex-composer-root]')
+ if(!editor.querySelector('[data-codex-composer]'))editor.insertAdjacentHTML('afterbegin','<div data-codex-composer="true"></div>')
+ f.apply();await settle();f.assertOn()
+ const art=f.doc.getElementById('dream-skin-wallpaper-layer'),g=f.win[guardKey];
+ const btns=[...editor.querySelectorAll('button')];assert.equal(btns.length,2)
+ const menu=openNativeMenu(f,[]);for(const b of btns)b.hidden=true
+ await settle();sameArt(f,art,'account menu')
+ const mark=g.flight().samples.findLast(x=>x.trigger==='handoff');assert.equal(mark.hiddenMask,24)
+ assert.equal(g.isMounted(),false)
+ if(end==='settings'||end==='review'){
+  const card=f.doc.createElement('section');card.setAttribute(end==='settings'?'data-settings-panel-slug':'data-code-review-display-no-drag','general')
+  f.doc.body.append(card);await settle();f.assertClean()
+  menu.close();for(const b of btns)b.hidden=false;await settle();f.assertClean()
+  card.remove();await settle();f.assertOn();return
+ }
+ if(end==='esc'){menu.close();for(const b of btns)b.hidden=false;await settle();f.assertOn();assert.equal(f.doc.getElementById(art.id),art);return}
+ if(end==='replace')p.replaceWith(p.cloneNode(true))
+ if(end==='work')f.setSurface('work','/work')
+ if(end==='foreign')p.setAttribute('data-chatgpt-conversation-root','')
+ if(end==='lost')btns[0].remove()
+ if(end==='off')g.syncPreference({id:'account-off',version:g.preferences.current().version+1,enabled:false})
+ await settle();f.assertClean()
+})
+
+for(const first of [true,false])for(const ms of [165,166,176])test('pending agent: '+first+' '+ms,async t=>{
+ const {f,p,side,ctrl,scroll}=agentFixture(t,first)
+ const target=scroll.firstElementChild;target.remove()
+ const holder=ctrl.firstElementChild;holder.remove()
+ f.apply();await settle();f.assertOn()
+ const art=f.doc.getElementById('dream-skin-wallpaper-layer')
+ ctrl.append(holder);await settle();sameArt(f,art,'incomplete')
+ await new Promise(r=>setTimeout(r,ms));sameArt(f,art,'still loading')
+ scroll.append(target);await settle();f.assertOn();assert.equal(f.doc.getElementById(art.id),art)
+})
+for(const kind of ['cold','settings','off','edit','extra','foreign','orphan','tab'])test('pending agent: deny '+kind,async t=>{
+ const {f,p,side,ctrl,scroll,slot}=agentFixture(t,true)
+ const target=scroll.firstElementChild
+ if(kind==='cold'){target.remove();f.apply();await settle();f.assertClean();return}
+ f.apply();await settle();f.assertOn()
+ target.remove();await settle()
+ if(kind==='off'){const g=f.win[guardKey];g.syncPreference({id:'pending-off',version:g.preferences.current().version+1,enabled:false})}
+ if(kind==='settings')p.setAttribute('data-settings-panel-slug','general')
+ if(kind==='edit')ctrl.insertAdjacentHTML('beforeend','<div data-codex-composer-root></div>')
+ if(kind==='extra')ctrl.append(scroll.cloneNode(true))
+ if(kind==='foreign')side.setAttribute('data-dot-message','')
+ if(kind==='orphan')p.remove()
+ if(kind==='tab')ctrl.removeAttribute('data-tab-id')
+ await settle();f.assertClean()
+})
+
+for(const order of [false,true])for(const marker of ['missingBoth','missingPip','missingMcp','viewportSibling'])test('agent warmup: '+order+' '+marker,async t=>{
+ const {f,ctrl,scroll}=agentFixture(t,order)
+ const viewport=ctrl.firstElementChild,root=scroll.parentElement
+ const target=scroll.firstElementChild
+ const loading=f.doc.createElement('div');loading.setAttribute('data-loading-indicator','')
+ scroll.replaceWith(loading);f.apply();await settle();f.assertOn()
+ const art=f.doc.getElementById('dream-skin-wallpaper-layer')
+ for(let i=0;i<2;i++){
+  if(marker!=='missingMcp')scroll.removeAttribute('data-pip-anchor-host')
+  if(marker!=='missingPip')scroll.removeAttribute('data-mcp-app-scroll-host')
+  target.remove()
+  if(marker==='viewportSibling')ctrl.append(scroll);else loading.replaceWith(scroll)
+  await settle();sameArt(f,art,'scroll only')
+  scroll.append(target);await settle();sameArt(f,art,'find later')
+  await new Promise(r=>setTimeout(r,176));sameArt(f,art,'pre-host')
+  root.append(scroll);loading.remove()
+  scroll.setAttribute('data-mcp-app-scroll-host','');scroll.setAttribute('data-pip-anchor-host','')
+  await settle();f.assertOn();assert.equal(f.doc.getElementById(art.id),art)
+  scroll.replaceWith(loading);await settle();f.assertOn()
+ }
+})
+for(const why of ['cold','extra','foreign','off','settings','detached','missingViewport'])test('agent warmup veto: '+why,async t=>{
+ const {f,p,scroll,ctrl,slot}=agentFixture(t,false)
+ const viewport=ctrl.firstElementChild;viewport.remove()
+ if(why!=='cold'){f.apply();await settle();f.assertOn()}
+ scroll.removeAttribute('data-pip-anchor-host');scroll.removeAttribute('data-mcp-app-scroll-host')
+ ctrl.append(viewport)
+ if(why==='cold')f.apply()
+ if(why==='extra')ctrl.append(scroll.cloneNode(true))
+ if(why==='foreign')ctrl.setAttribute('data-dot-message','')
+ if(why==='settings')scroll.setAttribute('data-settings-panel-slug','general')
+ if(why==='detached')p.remove()
+ if(why==='missingViewport')viewport.removeAttribute('data-app-shell-pane-content-viewport')
+ if(why==='off'){const g=f.win[guardKey];g.syncPreference({id:'warmup-off',version:g.preferences.current().version+1,enabled:false})}
+ await settle();f.assertClean()
+})

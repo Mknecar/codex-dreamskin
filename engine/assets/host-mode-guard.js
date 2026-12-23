@@ -68,14 +68,37 @@ function installHostModeGuard(win, mount, revision, contract, disk, protocol, ha
   const panelController = "[data-app-shell-tabs] [data-app-shell-tab-panel-controller][data-tab-id]";
   const browserFlags = "[data-app-shell-tabs],[data-app-shell-tab-panel-controller]," +
     "[data-browser-sidebar-primary-focus-target],[data-browser-sidebar-toolbar]";
-  function browserSlot(p, frame) {
+  function browserSlot(p, frame, pendingOnly = false) {
     if (!frame || p.closest(modernMain) !== frame || p.childNodes.length !== 1 ||
         p.closest("[data-app-shell-focus-area]") ||
         p.matches("[role],[data-rail-home-surface],[data-rail-home-visit],[data-sidebar-destination]," + nonWorkspace)) return false;
     const panel = p.firstElementChild;
+    const excluded = [nonWorkspace, protectedSurface, activeSelector, modernMain, nativeComposer,
+      "[data-rail-home-visit],[data-rail-home-surface],[data-sidebar-destination]"].join(",");
     if (!panel?.matches('aside[data-app-shell-focus-area="right-panel"]') ||
-        panel.querySelector([nonWorkspace, protectedSurface, activeSelector, modernMain, nativeComposer, threadBody,
-          "[data-rail-home-visit],[data-rail-home-surface],[data-sidebar-destination]"].join(","))) return false;
+        panel.matches(excluded) || panel.querySelector(excluded)) return false;
+    // A read-only agent transcript is not an independent workspace. Require
+    // a single native tab owning the entire transcript under this same main.
+    // It can never authorize mounting or supply the main editor.
+    if (pendingOnly || panel.querySelector(threadBody)) {
+      if (!panel.hasAttribute("data-resize-at-start")) return false;
+      const tabs = panel.querySelectorAll("[data-app-shell-tab-panel-controller]");
+      const scrolls = panel.querySelectorAll("[data-app-action-timeline-scroll]");
+      const targets = panel.querySelectorAll("[data-thread-find-target]");
+      if (tabs.length !== 1 || scrolls.length !== 1 || targets.length > 1) return false;
+      const tab = tabs[0], scroll = scrolls[0], target = targets[0];
+      if (!tab.matches(panelController) || tab.closest("[data-app-shell-tabs]")?.closest("aside") !== panel ||
+          !tab.contains(scroll) || !scroll.matches(transcript) ||
+          (target && (!scroll.contains(target) || target === scroll))) return false;
+      const hosts = scroll.matches("[data-mcp-app-scroll-host][data-pip-anchor-host]");
+      if (!pendingOnly) return !!target && hosts;
+      // During tab creation the native viewport, scroll host attributes
+      // and find target arrive in separate commits. Only keep signed art.
+      // Loss of host attributes on a previously complete node is not startup.
+      const panes = panel.querySelectorAll("[data-app-shell-pane-content-viewport]");
+      return panes.length === 1 && tab.contains(panes[0]) &&
+        (hosts || owner?.view.agentScroll?.deref() !== scroll);
+    }
     // Browser chrome is independently unmounted when the pane is parked.
     // The native tab controller and resizing boundary remain. Only check
     // their existence. Never read a tab ID or inspect the displayed page.
@@ -140,7 +163,18 @@ function installHostModeGuard(win, mount, revision, contract, disk, protocol, ha
     const main = shared ? p : p.querySelector(modernMain);
     if (!main || main !== owner.view.visit || main.closest('[hidden]')) return false;
     const editor = main.querySelector(modernRoot);
-    if (!editor?.closest('[aria-hidden="true"],[inert]') || editor.closest(activeSelector) !== p) return false;
+    if (!editor || editor.closest(activeSelector) !== p) return false;
+    if (!editor.closest('[aria-hidden="true"],[inert]')) {
+      // The account menu can hide only the two action groups. Preserve
+      // existing art for the signed thread, never grant editor access.
+      const input = editor.querySelector('[data-codex-composer="true"]');
+      if (!owner.view.evidence.memoryThread || !live(editor) || !input || !live(input) ||
+          input.closest(activeSelector) !== p || editor.dataset.composerPlacement !== "thread") return false;
+      for (const selector of [composerSelector, permissionsSelector]) {
+        const control = editor.querySelector(selector);
+        if (!control?.closest("[hidden]") || control.closest(activeSelector) !== p) return false;
+      }
+    }
     if (owner.view.evidence.memoryThread) {
       const scroll = main.querySelector(transcript);
       if (!scroll || scroll.closest(activeSelector) !== p || !main.querySelector('[data-app-action-timeline-scroll]') ||
@@ -497,7 +531,7 @@ function installHostModeGuard(win, mount, revision, contract, disk, protocol, ha
     const rails = [...doc.querySelectorAll(currentRail)].filter(live);
     let pages = [...doc.querySelectorAll(activeSelector)].filter(live);
     const rawPages = pages.length;
-    let sidecars = 0;
+    let sidecars = 0, agentScroll;
     if (pages.length > 1) {
       // Remove only empty siblings of a proven shared focus pane. A separate
       // incoming document remains in the set for independent identity checks.
@@ -507,7 +541,12 @@ function installHostModeGuard(win, mount, revision, contract, disk, protocol, ha
         if (frames.size === 1 && pages.length > 1) {
           const frame = frames.values().next().value;
           const panels = pages.filter(p => browserSlot(p, frame));
-          if (panels.length === 1) { pages = pages.filter(p => p !== panels[0]); sidecars = 1; }
+          if (panels.length === 1) {
+            const known = panels[0].querySelector("[data-app-action-timeline-scroll]");
+            if (known) agentScroll = new WeakRef(known);
+            pages = pages.filter(p => p !== panels[0]);
+            sidecars = 1;
+          }
         }
       }
     }
@@ -681,6 +720,15 @@ function installHostModeGuard(win, mount, revision, contract, disk, protocol, ha
       (owner?.view.evidence.memoryThread || owner?.view.evidence.memoryHome) &&
       owner.view.root === doc.documentElement && owner.body === doc.body && !transaction && !fence &&
       preferences.current().enabled && win[stateKey]?.wallpaperEnabled && !!doc.getElementById("dream-skin-wallpaper-layer");
+    // First paint of the read-only tab can precede its find target. Only
+    // retain the already-owned layer. No timer, cold grant or write permit.
+    if (carrying && pages.length === 2 && pages.includes(previousPage) &&
+        owner.view.evidence.memoryThread && owner.view.visit === previousPage &&
+        localShell(previousPage)?.kind === "local-thread" &&
+        browserSlot(pages.find(p => p !== previousPage), sharedMain(previousPage), true)) {
+      identity = "local-handoff";
+      sidecars = 1;
+    }
     if (menu && carrying && menuCovers(previousPage)) identity = "local-handoff";
     let sending = false, waiting = false;
     if (compact && carrying && previousPage?.isConnected && previousPage.matches(activeSelector) &&
@@ -725,7 +773,7 @@ function installHostModeGuard(win, mount, revision, contract, disk, protocol, ha
       !page.querySelector('[data-chatgpt-conversation-root], [data-thread-find-target="conversation"]') &&
       page.querySelector(modernMain + ' [data-app-shell-focus-area="main"] .messaging-root [data-dot-composer]') &&
       page.querySelector(".messaging-root .messages-scroll") && page.querySelector(".messaging-root .composer-wrap"));
-    return { identity, page, visit, root: doc.documentElement, evidence: {
+    return { identity, page, visit, agentScroll, root: doc.documentElement, evidence: {
       dotConversation, dotRail: !!dotRail,
       memoryThread, memoryHome, composer, anchor, continuity, creating, sending, waiting, compact, menu, sidecars,
       railCount: rails.length, slots: rawPages - pages.length, rawPages, shared: !!(page && sharedMain(page)), pageCount: pages.length, routeProof, codexRail, conflict,
@@ -985,7 +1033,7 @@ function installHostModeGuard(win, mount, revision, contract, disk, protocol, ha
     }
     reconcile();
   }
-  const structural = relevant + "," + nativeMenu + "," + browserFlags + ",[data-dot-composer],.messages-scroll,.composer-wrap,[data-app-shell-workspace],[data-rail-home-surface],[data-rail-home-visit]," +
+  const structural = relevant + "," + nativeMenu + "," + browserFlags + ",[data-app-shell-pane-content-viewport],[data-dot-composer],.messages-scroll,.composer-wrap,[data-app-shell-workspace],[data-rail-home-surface],[data-rail-home-visit]," +
     "[data-app-shell-focus-area],[data-app-shell-main-pane],[role=dialog],[data-right-window-controls],[data-testid=image-preview-dismiss-area],.codex-dialog-overlay";
   const identityClass = /messaging-root|thread-scroll-container|codex-dialog|imageOverlay-|footer-|shiftWithTranscript-/;
   function hasStructure(node) {
@@ -1181,7 +1229,7 @@ function installHostModeGuard(win, mount, revision, contract, disk, protocol, ha
       "data-settings-panel-slug", "data-code-review-display-no-drag",
       "hidden", "inert", "aria-hidden", "data-testid", "data-right-window-controls", "data-radix-menu-content", "data-radix-popper-content-wrapper",
       "data-app-shell-tabs", "data-app-shell-tab-panel-controller", "data-browser-sidebar-primary-focus-target", "data-browser-sidebar-toolbar",
-      "data-resize-at-start", "data-tab-id",
+      "data-resize-at-start", "data-tab-id", "data-mcp-app-scroll-host", "data-pip-anchor-host", "data-app-shell-pane-content-viewport",
       "data-dot-composer", "data-theme", "data-appearance", "data-color-mode",
     ],
   });
