@@ -300,12 +300,35 @@ async function inspectBacking(page, shot) {
     doc.dreamSurface = "settings"; samples.push(result()); doc.dreamSurface = "workspace";
     pane.removeAttribute("data-app-shell-page-surface"); samples.push(result());
     pane.dataset.appShellPageSurface = "true"; samples.push(result());
+    const hideChecks = el => {
+      el.setAttribute("inert", ""); samples.push(result()); el.removeAttribute("inert");
+      el.setAttribute("aria-hidden", "true"); samples.push(result()); el.removeAttribute("aria-hidden");
+    };
+    hideChecks(root);
+    const row = document.createElement("div"), shared = document.createElement("div");
+    row.dataset.appShellWorkspaceRow = "true";
+    shared.dataset.appShellSharedLocalFrame = "true";
+    root.prepend(row);
+    row.append(shared);
+    shared.append(pane);
+    samples.push(result());
+    hideChecks(shared);
+    row.removeAttribute("data-app-shell-workspace-row"); samples.push(result());
+    row.dataset.appShellWorkspaceRow = "true";
+    doc.dreamWallpaper = "off"; samples.push(result()); doc.dreamWallpaper = "on";
+    doc.dreamSurface = "settings"; samples.push(result()); doc.dreamSurface = "workspace";
+    samples.push(result());
+    root.prepend(pane);
+    row.remove();
     await new Promise(requestAnimationFrame);
     return samples;
   });
   const border = "2px solid rgb(28, 99, 128)";
   const on = ["rgba(0, 0, 0, 0)", border], native = ["rgb(72, 102, 132)", border];
-  assert.deepEqual(colors,[on,native,native,native,native,on]);
+  assert.deepEqual(colors,[
+    on,native,native,native,native,on,native,native,
+    on,native,native,native,native,native,on
+  ]);
   assert.ok((await shot()) !== clean, "Outline missing");
   await run(() => {
     document.getElementById("fixture-backing-style").textContent += ".fixture-backing::after{border:none}";
@@ -390,7 +413,7 @@ try {
     assert.ok(await layer());
     assert.ok(await page.evaluate('window.__CODEX_DREAM_SKIN_HOST_GUARD__.health().layerReady'));
     await inspectBacking(page,shot);
-    console.log("PASS", id, "pane fill / outline / off / inactive / settings");
+    console.log("PASS", id, "pane fill / shared frame / hidden / inert / outline / off / inactive / settings");
     await inspectSurfaces(page,shot);
     await inspectSplit(page);
     await wait(300);
